@@ -4,12 +4,20 @@
 #include <stdint.h>
 #include <time.h>
 
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+
 #define APP_VERSION "1.0.0"
 #define APP_NAME "SmartGarden"
 #define DEBUG_MODE 1
 
-#define WIFI_SSID "Le Danh"
-#define WIFI_PASSWORD "123456789"
+#ifndef WIFI_SSID
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#endif
+#ifndef WIFI_PASSWORD
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#endif
 #define WIFI_TIMEOUT 20000
 
 // ==================== HOME ASSISTANT MQTT DISCOVERY ====================
@@ -21,10 +29,16 @@
 #define MQTT_DEVICE_NAME "Smart Garden"
 
 // Home Assistant MQTT Broker
-#define MQTT_BROKER "192.168.100.168"
+#ifndef MQTT_BROKER
+#define MQTT_BROKER "192.168.1.100"
+#endif
 #define MQTT_PORT 1883
-#define MQTT_USERNAME "homer"
-#define MQTT_PASSWORD "Danh@@@1992"
+#ifndef MQTT_USERNAME
+#define MQTT_USERNAME ""
+#endif
+#ifndef MQTT_PASSWORD
+#define MQTT_PASSWORD ""
+#endif
 #define MQTT_RECONNECT_INTERVAL 5000
 #define MQTT_BUFFER_SIZE 512
 

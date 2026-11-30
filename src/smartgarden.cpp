@@ -1,300 +1,306 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
-#include <DHT.h>
-#include <ModbusMaster.h>
+#include <stdio.h>
+#include <string.h>
 
-// ================= GLOBAL INSTANCES =================
-WiFiClient espClient;
-PubSubClient client(espClient);
+#include "app_config.h"
+#include "board_io.h"
+#include "pins.h"
+#include "relay_manager.h"
 
-// DHT22
-#define DHTPIN 15
-#define DHTTYPE DHT22
-DHT dht(DHTPIN, DHTTYPE);
+namespace
+{
+constexpr char MQTT_ROOT[] = "smartgarden";
+constexpr char MQTT_AVAILABILITY_TOPIC[] = "smartgarden/status";
+constexpr unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
+constexpr unsigned long INPUT_SCAN_INTERVAL_MS = 10;
+constexpr unsigned long INPUT_DEBOUNCE_MS = 40;
 
-// RS485
-#define RXD2 16
-#define TXD2 17
-#define MAX485_RE_DE 4
-HardwareSerial RS485Serial(2);
-ModbusMaster node;
+WiFiClient wifiClient;
+PubSubClient mqttClient(wifiClient);
+RelayManager relayManager;
 
-// RELAY
-#define RELAY_COUNT 8
-int relayPins[RELAY_COUNT] = {5, 18, 19, 27, 32, 33, 25, 26};
-const char* relayNames[RELAY_COUNT] = {"Fan", "Heater", "Cooler", "Humidifier", "Dehumidifier", "Irrigation", "Relay7", "Relay8"};
-bool relayState[RELAY_COUNT] = {false};
+uint8_t stableInputMask = 0;
+uint8_t candidateInputMask = 0;
+unsigned long inputCandidateSince[NUM_INPUTS] = {};
+unsigned long lastInputScan = 0;
+unsigned long lastWifiAttempt = 0;
+unsigned long lastMqttAttempt = 0;
 
-// WiFi config
-const char* ssid = "Le Danh";
-const char* password = "123456789";
-
-// MQTT config
-const char* mqtt_server = "192.168.100.168";
-const int mqtt_port = 1883;
-const char* mqtt_user = "homer";
-const char* mqtt_password = "Danh@@@1992";
-
-const char* deviceId = "smartgarden";
-const char* discoveryPrefix = "homeassistant";
-
-// ================= RS485 CONTROL =================
-void preTransmission() {
-    digitalWrite(MAX485_RE_DE, HIGH);
+void makeRelayTopic(char *topic, size_t topicSize, uint8_t relay, const char *suffix)
+{
+    snprintf(topic, topicSize, "%s/relay/%u/%s", MQTT_ROOT,
+             static_cast<unsigned>(relay) + 1U, suffix);
 }
 
-void postTransmission() {
-    digitalWrite(MAX485_RE_DE, LOW);
+void makeInputTopic(char *topic, size_t topicSize, uint8_t input)
+{
+    snprintf(topic, topicSize, "%s/input/%u/state", MQTT_ROOT,
+             static_cast<unsigned>(input) + 1U);
 }
 
-// ================= HELPERS =================
-static void publishDiscoveryMessage(const char* topic, const char* payload) {
-    client.publish(topic, payload, true);
-    delay(50);
+void publishRetained(const char *topic, const char *payload)
+{
+    if (mqttClient.connected() && !mqttClient.publish(topic, payload, true))
+    {
+        Serial.printf("[MQTT] Publish failed: %s\n", topic);
+    }
 }
 
-// ================= RELAY CONTROL =================
-void setRelay(int index, bool state) {
-    if (index < 0 || index >= RELAY_COUNT) return;
-
-    relayState[index] = state;
-    digitalWrite(relayPins[index], state ? LOW : HIGH);
-
-    String stateTopic = "smartgarden/relay/" + String(index + 1) + "/state";
-    client.publish(stateTopic.c_str(), state ? "ON" : "OFF", true);
-
-    Serial.printf("[Relay] Relay %d -> %s\n", index + 1, state ? "ON" : "OFF");
+void publishRelayState(uint8_t relay)
+{
+    char topic[64];
+    makeRelayTopic(topic, sizeof(topic), relay, "state");
+    publishRetained(topic, relayManager.getRelayState(relay) ? "ON" : "OFF");
 }
 
-// ================= MQTT CALLBACK =================
-void callback(char* topic, byte* payload, unsigned int length) {
-    String msg;
-    for (unsigned int i = 0; i < length; i++) {
-        msg += (char)payload[i];
+void publishInputState(uint8_t input)
+{
+    char topic[64];
+    makeInputTopic(topic, sizeof(topic), input);
+    const bool active = (stableInputMask & (1U << input)) != 0;
+    publishRetained(topic, active ? "ON" : "OFF");
+}
+
+void publishAllStates()
+{
+    for (uint8_t relay = 0; relay < NUM_RELAYS; ++relay)
+    {
+        publishRelayState(relay);
+    }
+    for (uint8_t input = 0; input < NUM_INPUTS; ++input)
+    {
+        publishInputState(input);
+    }
+}
+
+void publishDiscovery()
+{
+    if (!HA_DISCOVERY_ENABLED)
+    {
+        return;
     }
 
-    Serial.printf("[MQTT RX] %s = %s\n", topic, msg.c_str());
+    char configTopic[128];
+    char payload[512];
+    const char *device =
+        "\"device\":{\"identifiers\":[\"" MQTT_DEVICE_ID
+        "\"],\"manufacturer\":\"DIY\",\"model\":\"ESP32 Relay X8 Modbus\","
+        "\"name\":\"" MQTT_DEVICE_NAME "\"}";
 
-    for (int i = 0; i < RELAY_COUNT; i++) {
-        String cmdTopic = "smartgarden/relay/" + String(i + 1) + "/set";
-        if (String(topic) == cmdTopic) {
-            if (msg == "ON") setRelay(i, true);
-            else if (msg == "OFF") setRelay(i, false);
+    for (uint8_t relay = 0; relay < NUM_RELAYS; ++relay)
+    {
+        snprintf(configTopic, sizeof(configTopic),
+                 "%s/switch/smartgarden_relay_%u/config",
+                 HA_DISCOVERY_PREFIX, static_cast<unsigned>(relay) + 1U);
+        snprintf(payload, sizeof(payload),
+                 "{\"name\":\"Relay %u\",\"unique_id\":\"smartgarden_relay_%u\","
+                 "\"state_topic\":\"%s/relay/%u/state\","
+                 "\"command_topic\":\"%s/relay/%u/set\","
+                 "\"payload_on\":\"ON\",\"payload_off\":\"OFF\","
+                 "\"state_on\":\"ON\",\"state_off\":\"OFF\",%s,"
+                 "\"availability_topic\":\"%s\"}",
+                 static_cast<unsigned>(relay) + 1U,
+                 static_cast<unsigned>(relay) + 1U, MQTT_ROOT,
+                 static_cast<unsigned>(relay) + 1U, MQTT_ROOT,
+                 static_cast<unsigned>(relay) + 1U, device,
+                 MQTT_AVAILABILITY_TOPIC);
+        publishRetained(configTopic, payload);
+    }
+
+    for (uint8_t input = 0; input < NUM_INPUTS; ++input)
+    {
+        snprintf(configTopic, sizeof(configTopic),
+                 "%s/binary_sensor/smartgarden_input_%u/config",
+                 HA_DISCOVERY_PREFIX, static_cast<unsigned>(input) + 1U);
+        snprintf(payload, sizeof(payload),
+                 "{\"name\":\"Input %u\",\"unique_id\":\"smartgarden_input_%u\","
+                 "\"state_topic\":\"%s/input/%u/state\","
+                 "\"payload_on\":\"ON\",\"payload_off\":\"OFF\",%s,"
+                 "\"availability_topic\":\"%s\"}",
+                 static_cast<unsigned>(input) + 1U,
+                 static_cast<unsigned>(input) + 1U, MQTT_ROOT,
+                 static_cast<unsigned>(input) + 1U,
+                 device, MQTT_AVAILABILITY_TOPIC);
+        publishRetained(configTopic, payload);
+    }
+}
+
+void mqttCallback(char *topic, byte *payload, unsigned int length)
+{
+    char command[16];
+    if (length == 0 || length >= sizeof(command))
+    {
+        Serial.println("[MQTT] Ignored invalid relay command length");
+        return;
+    }
+
+    memcpy(command, payload, length);
+    command[length] = '\0';
+
+    unsigned int relayNumber = 0;
+    char trailingCharacter = '\0';
+    if (sscanf(topic, "smartgarden/relay/%u/set%c",
+               &relayNumber, &trailingCharacter) != 1 ||
+        relayNumber == 0 || relayNumber > NUM_RELAYS)
+    {
+        return;
+    }
+
+    const uint8_t relay = static_cast<uint8_t>(relayNumber - 1);
+    if (strcmp(command, "ON") == 0 || strcmp(command, "1") == 0)
+    {
+        relayManager.setRelay(relay, true);
+    }
+    else if (strcmp(command, "OFF") == 0 || strcmp(command, "0") == 0)
+    {
+        relayManager.setRelay(relay, false);
+    }
+    else if (strcmp(command, "TOGGLE") == 0)
+    {
+        relayManager.toggleRelay(relay);
+    }
+    else
+    {
+        Serial.printf("[MQTT] Ignored unsupported command for relay %u\n", relayNumber);
+        return;
+    }
+
+    publishRelayState(relay);
+}
+
+void connectMqtt()
+{
+    const bool hasCredentials =
+        MQTT_USERNAME[0] != '\0' || MQTT_PASSWORD[0] != '\0';
+    bool connected = false;
+
+    if (hasCredentials)
+    {
+        connected = mqttClient.connect(
+            MQTT_DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD,
+            MQTT_AVAILABILITY_TOPIC, 0, true, "offline");
+    }
+    else
+    {
+        connected = mqttClient.connect(
+            MQTT_DEVICE_ID, MQTT_AVAILABILITY_TOPIC, 0, true, "offline");
+    }
+
+    if (!connected)
+    {
+        Serial.printf("[MQTT] Connection failed, state=%d\n", mqttClient.state());
+        return;
+    }
+
+    Serial.println("[MQTT] Connected");
+    publishRetained(MQTT_AVAILABILITY_TOPIC, "online");
+
+    for (uint8_t relay = 0; relay < NUM_RELAYS; ++relay)
+    {
+        char commandTopic[64];
+        makeRelayTopic(commandTopic, sizeof(commandTopic), relay, "set");
+        if (!mqttClient.subscribe(commandTopic))
+        {
+            Serial.printf("[MQTT] Subscribe failed: %s\n", commandTopic);
+        }
+    }
+
+    publishDiscovery();
+    publishAllStates();
+}
+
+void scanInputs()
+{
+    const unsigned long now = millis();
+    if (now - lastInputScan < INPUT_SCAN_INTERVAL_MS)
+    {
+        return;
+    }
+    lastInputScan = now;
+
+    const uint8_t sampleMask = boardReadInputMask();
+    for (uint8_t input = 0; input < NUM_INPUTS; ++input)
+    {
+        const uint8_t bit = static_cast<uint8_t>(1U << input);
+        const bool sample = (sampleMask & bit) != 0;
+        const bool candidate = (candidateInputMask & bit) != 0;
+        const bool stable = (stableInputMask & bit) != 0;
+
+        if (sample != candidate)
+        {
+            candidateInputMask = sample
+                ? static_cast<uint8_t>(candidateInputMask | bit)
+                : static_cast<uint8_t>(candidateInputMask & ~bit);
+            inputCandidateSince[input] = now;
+        }
+        else if (candidate != stable &&
+                 now - inputCandidateSince[input] >= INPUT_DEBOUNCE_MS)
+        {
+            stableInputMask = candidate
+                ? static_cast<uint8_t>(stableInputMask | bit)
+                : static_cast<uint8_t>(stableInputMask & ~bit);
+            Serial.printf("[Input] Input %u -> %s\n",
+                          static_cast<unsigned>(input) + 1U,
+                          candidate ? "ON" : "OFF");
+            publishInputState(input);
         }
     }
 }
+} // namespace
 
-// ================= PUBLISH DISCOVERY MESSAGES =================
-void publishDiscoveryMessages() {
-    Serial.println("\n[MQTT Discovery] Publishing Home Assistant discovery...");
-
-    char buffer[1024];
-    const char* deviceInfo = R"({"identifiers":["smartgarden_esp32"],"manufacturer":"DIY","model":"ESP32","name":"Smart Garden"})";
-
-    // Sensors
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"Air Temperature\",\"unique_id\":\"smartgarden_air_temp\",\"state_topic\":\"smartgarden/sensors/air_temp\",\"device_class\":\"temperature\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"°C\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_air_temp/config", buffer);
-
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"Air Humidity\",\"unique_id\":\"smartgarden_air_humidity\",\"state_topic\":\"smartgarden/sensors/air_humidity\",\"device_class\":\"humidity\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"%%\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_air_humidity/config", buffer);
-
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"Soil Moisture\",\"unique_id\":\"smartgarden_soil_moisture\",\"state_topic\":\"smartgarden/sensors/soil_moisture\",\"device_class\":\"moisture\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"%%\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_soil_moisture/config", buffer);
-
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"Soil Temperature\",\"unique_id\":\"smartgarden_soil_temp\",\"state_topic\":\"smartgarden/sensors/soil_temp\",\"device_class\":\"temperature\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"°C\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_soil_temp/config", buffer);
-
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"pH Value\",\"unique_id\":\"smartgarden_ph\",\"state_topic\":\"smartgarden/sensors/ph\",\"state_class\":\"measurement\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_ph/config", buffer);
-
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"EC\",\"unique_id\":\"smartgarden_ec\",\"state_topic\":\"smartgarden/sensors/ec\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"uS/cm\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_ec/config", buffer);
-
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"Nitrogen\",\"unique_id\":\"smartgarden_nitrogen\",\"state_topic\":\"smartgarden/sensors/nitrogen\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"mg/kg\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_nitrogen/config", buffer);
-
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"Phosphorus\",\"unique_id\":\"smartgarden_phosphorus\",\"state_topic\":\"smartgarden/sensors/phosphorus\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"mg/kg\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_phosphorus/config", buffer);
-
-    snprintf(buffer, sizeof(buffer),
-        "{\"name\":\"Potassium\",\"unique_id\":\"smartgarden_potassium\",\"state_topic\":\"smartgarden/sensors/potassium\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"mg/kg\",\"device\":%s}",
-        deviceInfo);
-    publishDiscoveryMessage("homeassistant/sensor/smartgarden_potassium/config", buffer);
-
-    // Switches
-    const char* relayIds[] = {"fan", "heater", "cooler", "humidifier", "dehumidifier", "irrigation", "relay7", "relay8"};
-    for (int i = 0; i < RELAY_COUNT; i++) {
-        snprintf(buffer, sizeof(buffer),
-            "{\"name\":\"%s\",\"unique_id\":\"smartgarden_%s\",\"state_topic\":\"smartgarden/relay/%d/state\",\"command_topic\":\"smartgarden/relay/%d/set\",\"payload_on\":\"ON\",\"payload_off\":\"OFF\",\"device\":%s}",
-            relayNames[i], relayIds[i], i + 1, i + 1, deviceInfo);
-
-        char switchTopic[128];
-        snprintf(switchTopic, sizeof(switchTopic), "homeassistant/switch/smartgarden_%s/config", relayIds[i]);
-        publishDiscoveryMessage(switchTopic, buffer);
-    }
-
-    Serial.println("[MQTT Discovery] All discovery messages published!\n");
-}
-
-// ================= MQTT RECONNECT =================
-void reconnect() {
-    while (!client.connected()) {
-        Serial.print("[MQTT] Connecting...");
-
-        if (client.connect(deviceId, mqtt_user, mqtt_password)) {
-            Serial.println(" Connected!");
-
-            publishDiscoveryMessages();
-
-            for (int i = 0; i < RELAY_COUNT; i++) {
-                String topic = "smartgarden/relay/" + String(i + 1) + "/set";
-                client.subscribe(topic.c_str());
-            }
-
-            for (int i = 0; i < RELAY_COUNT; i++) {
-                setRelay(i, relayState[i]);
-            }
-        } else {
-            Serial.printf(" Failed (code=%d), retry in 3s\n", client.state());
-            delay(3000);
-        }
-    }
-}
-
-// ================= SETUP =================
-void setup() {
+void setup()
+{
     Serial.begin(115200);
-    delay(2000);
+    delay(200);
+    Serial.println("\n[SmartGarden] ESP32 Relay X8 startup");
 
-    Serial.println("\n\n========== SmartGarden Startup ==========");
-
-    Serial.println("[Setup] Initializing relays...");
-    for (int i = 0; i < RELAY_COUNT; i++) {
-        pinMode(relayPins[i], OUTPUT);
-        digitalWrite(relayPins[i], HIGH);
-        relayState[i] = false;
-    }
-    Serial.println("[Setup] Relays initialized");
-
-    Serial.println("[Setup] Initializing DHT22...");
-    dht.begin();
-    Serial.println("[Setup] DHT22 initialized");
-
-    Serial.println("[Setup] Initializing RS485...");
-    pinMode(MAX485_RE_DE, OUTPUT);
-    digitalWrite(MAX485_RE_DE, LOW);
-    RS485Serial.begin(4800, SERIAL_8N1, RXD2, TXD2);
-    node.begin(1, RS485Serial);
-    node.preTransmission(preTransmission);
-    node.postTransmission(postTransmission);
-    Serial.println("[Setup] RS485 initialized");
-
-    Serial.printf("[Setup] Connecting to WiFi: %s\n", ssid);
-    WiFi.begin(ssid, password);
-    int attempts = 0;
-    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-        delay(500);
-        Serial.print(".");
-        attempts++;
-    }
-    Serial.println();
-
-    if (WiFi.status() == WL_CONNECTED) {
-        Serial.print("[WiFi] Connected! IP: ");
-        Serial.println(WiFi.localIP());
-    } else {
-        Serial.println("[WiFi] Failed to connect!");
+    relayManager.begin();
+    stableInputMask = boardReadInputMask();
+    candidateInputMask = stableInputMask;
+    const unsigned long now = millis();
+    for (uint8_t input = 0; input < NUM_INPUTS; ++input)
+    {
+        inputCandidateSince[input] = now;
     }
 
-    Serial.printf("[Setup] Initializing MQTT: %s:%d\n", mqtt_server, mqtt_port);
-    client.setServer(mqtt_server, mqtt_port);
-    client.setCallback(callback);
-    reconnect();
+    mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
+    mqttClient.setCallback(mqttCallback);
+    mqttClient.setKeepAlive(30);
+    if (!mqttClient.setBufferSize(MQTT_BUFFER_SIZE))
+    {
+        Serial.println("[MQTT] Could not allocate the configured packet buffer");
+    }
 
-    Serial.println("========== Setup Complete ==========");
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    lastWifiAttempt = millis();
+    Serial.println("[WiFi] Connecting");
 }
 
-// ================= LOOP =================
-unsigned long lastSensorRead = 0;
-const unsigned long SENSOR_READ_INTERVAL = 10000;
-
-void loop() {
-    if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[WiFi] Reconnecting...");
+void loop()
+{
+    const unsigned long now = millis();
+    if (WiFi.status() != WL_CONNECTED &&
+        now - lastWifiAttempt >= WIFI_RETRY_INTERVAL_MS)
+    {
+        lastWifiAttempt = now;
         WiFi.reconnect();
     }
 
-    if (!client.connected()) {
-        reconnect();
+    if (WiFi.status() == WL_CONNECTED && !mqttClient.connected() &&
+        now - lastMqttAttempt >= MQTT_RECONNECT_INTERVAL)
+    {
+        lastMqttAttempt = now;
+        connectMqtt();
     }
 
-    client.loop();
-
-    unsigned long now = millis();
-    if (now - lastSensorRead >= SENSOR_READ_INTERVAL) {
-        lastSensorRead = now;
-
-        float airTemp = dht.readTemperature();
-        float airHum = dht.readHumidity();
-
-        if (isnan(airTemp)) {
-            airTemp = 0;
-            Serial.println("[Sensor] DHT22 Temperature read failed!");
-        }
-        if (isnan(airHum)) {
-            airHum = 0;
-            Serial.println("[Sensor] DHT22 Humidity read failed!");
-        }
-
-        float moisture = 0.0;
-        float soilTemp = 0.0;
-        float ph = 0.0;
-        uint16_t ec = 0;
-        uint16_t n = 0;
-        uint16_t p = 0;
-        uint16_t k = 0;
-
-        if (client.connected()) {
-            client.publish("smartgarden/sensors/air_temp", String(airTemp, 1).c_str(), true);
-            client.publish("smartgarden/sensors/air_humidity", String(airHum, 1).c_str(), true);
-            client.publish("smartgarden/sensors/soil_moisture", String(moisture, 1).c_str(), true);
-            client.publish("smartgarden/sensors/soil_temp", String(soilTemp, 1).c_str(), true);
-            client.publish("smartgarden/sensors/ph", String(ph, 1).c_str(), true);
-            client.publish("smartgarden/sensors/ec", String(ec).c_str(), true);
-            client.publish("smartgarden/sensors/nitrogen", String(n).c_str(), true);
-            client.publish("smartgarden/sensors/phosphorus", String(p).c_str(), true);
-            client.publish("smartgarden/sensors/potassium", String(k).c_str(), true);
-        }
-
-        Serial.println("\n========== SENSOR DATA ==========");
-        Serial.printf("Air Temp     : %.1f C\n", airTemp);
-        Serial.printf("Air Humidity : %.1f %%\n", airHum);
-        Serial.printf("Soil Moisture: %.1f %% (waiting for sensor)\n", moisture);
-        Serial.printf("Soil Temp    : %.1f C (waiting for sensor)\n", soilTemp);
-        Serial.printf("pH           : %.1f (waiting for sensor)\n", ph);
-        Serial.printf("EC           : %u uS/cm (waiting for sensor)\n", ec);
-        Serial.printf("Nitrogen     : %u mg/kg (waiting for sensor)\n", n);
-        Serial.printf("Phosphorus   : %u mg/kg (waiting for sensor)\n", p);
-        Serial.printf("Potassium    : %u mg/kg (waiting for sensor)\n", k);
-        Serial.println("=================================");
+    if (mqttClient.connected())
+    {
+        mqttClient.loop();
     }
 
-    delay(10);
+    scanInputs();
+    delay(1);
 }
