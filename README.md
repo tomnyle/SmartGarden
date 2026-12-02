@@ -26,6 +26,12 @@ The test configuration in `include/app_config.h` uses Modbus RTU slave 1, 9600 b
 
 Wire RS485 A to sensor A and B to sensor B. Power the sensor according to its own voltage and wiring documentation, not from A/B. Confirm polarity and signal reference against the sensor and board specifications.
 
+### DHT22 air sensor on GPIO5
+
+Connect DHT22 DATA to the ESP32 header marked G5/GPIO5, VCC to 3.3 V and GND to GND. For a bare sensor, connect a 4.7-10 kOhm pull-up between DATA and 3.3 V; a module may already contain it. Follow the sensor pin labels and do not use the 9-24 V supply or opto input terminals. GPIO5 is a boot strapping pin; verify reliable startup with the sensor connected on the exact board.
+
+Air temperature and humidity are read every five seconds and have independent availability from the soil sensor. Failed or out-of-range DHT22 readings mark both air entities unavailable without publishing fabricated values. Air readings do not control relays in this firmware.
+
 ### Irrigation test
 
 - On startup, all relays are commanded OFF and the mode is `MANUAL`.
@@ -60,6 +66,8 @@ The serial monitor uses 115200 baud. MQTT username and password may be left empt
 | `smartgarden/mode/set`, `smartgarden/mode/state` | Both | `MANUAL` / `AUTO` |
 | `smartgarden/pump/alarm` | Board → broker | Retained `ON` on timeout, otherwise `OFF` |
 | `smartgarden/sensors/status` | Board → broker | Retained `online` / `offline` |
+| `smartgarden/sensors/air/status` | Board → broker | DHT22 availability, independent of RS485 |
+| `smartgarden/sensors/air_temp/state`, `smartgarden/sensors/air_humidity/state` | Board → broker | Valid air temperature in Celsius and humidity in percent |
 | `smartgarden/sensors/soil_moisture/state` | Board → broker | Retained percentage, only when valid |
 | `smartgarden/sensors/soil_temp/state`, `ph/state`, `ec/state`, `nitrogen/state`, `phosphorus/state`, `potassium/state` | Board → broker | Retained values, only when valid; all paths begin with `smartgarden/sensors/` |
 | `smartgarden/diagnostics/wifi_rssi/state` | Board → broker | Wi-Fi signal strength in dBm |
@@ -94,7 +102,7 @@ src/
 platformio.ini       ESP32 Arduino build configuration
 ```
 
-Only the four firmware source files listed in `platformio.ini` are built. Older crop profiles, DHT, climate and zone modules are not integrated in this experimental firmware.
+Only the four firmware source files listed in `platformio.ini` are built. DHT22 on GPIO5 is read by the main firmware; older crop profiles, sensor manager, climate and zone modules are not integrated.
 
 Run the host-side simulator (not a substitute for an ESP32 build or physical testing):
 

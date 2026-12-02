@@ -76,6 +76,7 @@
 // ==================== SENSOR CONFIGURATION ====================
 #define SENSOR_READ_INTERVAL 5000
 #define DHT_READ_TIMEOUT 2000
+#define AIR_DHT_PIN 5
 #define RS485_BAUD_RATE 9600
 #define RS485_READ_TIMEOUT 1000
 // Experimental X8 RS485 pinout; verify against the exact board revision.

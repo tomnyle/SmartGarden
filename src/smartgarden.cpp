@@ -2,6 +2,8 @@
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <HardwareSerial.h>
+#include <DHT.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +18,7 @@ namespace
 constexpr char MQTT_ROOT[] = "smartgarden";
 constexpr char MQTT_AVAILABILITY_TOPIC[] = "smartgarden/status";
 constexpr char SOIL_STATUS_TOPIC[] = "smartgarden/sensors/status";
+constexpr char AIR_STATUS_TOPIC[] = "smartgarden/sensors/air/status";
 constexpr char MODE_STATE_TOPIC[] = "smartgarden/mode/state";
 constexpr char MODE_COMMAND_TOPIC[] = "smartgarden/mode/set";
 constexpr char PUMP_ALARM_TOPIC[] = "smartgarden/pump/alarm";
@@ -28,6 +31,11 @@ WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
 RelayManager relayManager;
 HardwareSerial soilSerial(2);
+DHT airDht(AIR_DHT_PIN, DHT22);
+bool airValid = false;
+float airTemperature = 0;
+float airHumidity = 0;
+unsigned long lastAirRead = 0;
 
 enum class ControlMode { Manual, Auto };
 ControlMode controlMode = ControlMode::Manual;
@@ -53,6 +61,7 @@ unsigned long lastDiagnosticPublish = 0;
 void publishControlState();
 void publishSoilReading();
 void publishDiagnostics();
+void publishAirReading();
 void setPump(bool on);
 void soilFailure(const char *reason);
 
@@ -107,6 +116,45 @@ void publishAllStates()
         publishSoilReading();
     }
     publishDiagnostics();
+    publishAirReading();
+}
+
+void publishAirReading()
+{
+    if (airValid)
+    {
+        char value[24];
+        snprintf(value, sizeof(value), "%.1f", airTemperature);
+        publishRetained("smartgarden/sensors/air_temp/state", value);
+        snprintf(value, sizeof(value), "%.1f", airHumidity);
+        publishRetained("smartgarden/sensors/air_humidity/state", value);
+    }
+    publishRetained(AIR_STATUS_TOPIC, airValid ? "online" : "offline");
+}
+
+void scanAirSensor()
+{
+    const unsigned long now = millis();
+    if (now - lastAirRead < SENSOR_READ_INTERVAL)
+    {
+        return;
+    }
+    lastAirRead = now;
+    const float temperature = airDht.readTemperature();
+    const float humidity = airDht.readHumidity();
+    airValid = isfinite(temperature) && isfinite(humidity) &&
+               temperature >= -40.0f && temperature <= 80.0f &&
+               humidity >= 0.0f && humidity <= 100.0f;
+    if (airValid)
+    {
+        airTemperature = temperature;
+        airHumidity = humidity;
+    }
+    else
+    {
+        Serial.println("[DHT22] Invalid reading on GPIO5; air sensors unavailable");
+    }
+    publishAirReading();
 }
 
 void publishDiagnostics()
@@ -229,6 +277,25 @@ void publishDiscovery()
                  "\"availability_mode\":\"all\"}",
                  sensor.name, sensor.id, sensor.id, sensor.unit, device,
                  MQTT_AVAILABILITY_TOPIC, SOIL_STATUS_TOPIC);
+        publishRetained(configTopic, payload);
+    }
+
+    const SensorDiscovery airSensors[] = {
+        {"air_temp", "Air temperature", "°C"},
+        {"air_humidity", "Air humidity", "%"}
+    };
+    for (const SensorDiscovery &sensor : airSensors)
+    {
+        snprintf(configTopic, sizeof(configTopic), "%s/sensor/smartgarden_%s/config",
+                 HA_DISCOVERY_PREFIX, sensor.id);
+        snprintf(payload, sizeof(payload),
+                 "{\"name\":\"%s\",\"unique_id\":\"smartgarden_%s\","
+                 "\"state_topic\":\"smartgarden/sensors/%s/state\","
+                 "\"unit_of_measurement\":\"%s\",\"state_class\":\"measurement\",%s,"
+                 "\"availability\":[{\"topic\":\"%s\"},{\"topic\":\"%s\"}],"
+                 "\"availability_mode\":\"all\"}",
+                 sensor.name, sensor.id, sensor.id, sensor.unit, device,
+                 MQTT_AVAILABILITY_TOPIC, AIR_STATUS_TOPIC);
         publishRetained(configTopic, payload);
     }
 
@@ -591,6 +658,7 @@ void setup()
     Serial.println("\n[SmartGarden] ESP32 Relay X8 startup");
 
     relayManager.begin();
+    airDht.begin();
     stableInputMask = boardReadInputMask();
     candidateInputMask = stableInputMask;
     const unsigned long now = millis();
@@ -625,6 +693,7 @@ void loop()
     scanSoilSensor();
     updateAutoControl();
     scanInputs();
+    scanAirSensor();
 
     const unsigned long now = millis();
     if (WiFi.status() != WL_CONNECTED &&

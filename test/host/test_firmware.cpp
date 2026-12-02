@@ -45,7 +45,7 @@ int main()
     assert(mqttClient.failedPublishes == 0);
     const char *sensorIds[] = {
         "soil_moisture", "soil_temp", "ph", "ec", "nitrogen", "phosphorus", "potassium",
-        "wifi_rssi", "uptime", "free_heap"
+        "wifi_rssi", "uptime", "free_heap", "air_temp", "air_humidity"
     };
     for (const char *id : sensorIds)
     {
@@ -138,6 +138,22 @@ int main()
     SoilReading reading = {};
     uint8_t invalid[21] = {1, 3, 16};
     assert(!decodeSoilResponse(invalid, sizeof(invalid), 1, reading));
+    scanAirSensor();
+    assert(airValid);
+    assert(mqttClient.messages["smartgarden/sensors/air_temp/state"] == "25.5");
+    assert(mqttClient.messages["smartgarden/sensors/air_humidity/state"] == "65.0");
+    assert(mqttClient.messages[AIR_STATUS_TOPIC] == "online");
+    const std::string lastAirTemperature = mqttClient.messages["smartgarden/sensors/air_temp/state"];
+    airDht.temperature = NAN;
+    fakeMillis += SENSOR_READ_INTERVAL;
+    scanAirSensor();
+    assert(!airValid);
+    assert(mqttClient.messages[AIR_STATUS_TOPIC] == "offline");
+    assert(mqttClient.messages["smartgarden/sensors/air_temp/state"] == lastAirTemperature);
+    airDht.temperature = 26.0f;
+    fakeMillis += SENSOR_READ_INTERVAL;
+    scanAirSensor();
+    assert(airValid && mqttClient.messages[AIR_STATUS_TOPIC] == "online");
     assert(!decodeSoilResponse(invalid, 19, 1, reading));
     const uint16_t crc = modbusCrc(invalid, 19);
     invalid[19] = static_cast<uint8_t>(crc);
