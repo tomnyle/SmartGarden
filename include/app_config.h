@@ -78,6 +78,14 @@
 #define DHT_READ_TIMEOUT 2000
 #define RS485_BAUD_RATE 9600
 #define RS485_READ_TIMEOUT 1000
+// Experimental X8 RS485 pinout; verify against the exact board revision.
+#define SOIL_RS485_RX_PIN 18
+#define SOIL_RS485_TX_PIN 19
+#define SOIL_RS485_DE_PIN 32
+#define SOIL_MODBUS_SLAVE_ID 1
+#define SOIL_MOISTURE_ON_PERCENT 50.0f
+#define SOIL_MOISTURE_OFF_PERCENT 70.0f
+#define SOIL_PUMP_MAX_ON_MS 60000UL
 
 // ==================== CLIMATE CONTROL ====================
 #define CLIMATE_CONTROL_INTERVAL 10000

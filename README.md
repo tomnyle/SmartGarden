@@ -1,6 +1,6 @@
 # SmartGarden – ESP32 Relay X8 Modbus
 
-Firmware for the **ESP32_Relay_X8_Modbus** board shown in the project photo. It controls the board's eight relays and monitors its eight opto-isolated inputs. Relays and input states are exposed through MQTT and Home Assistant MQTT discovery.
+**Experimental firmware; not production-ready.** It controls the eight relays, monitors eight opto-isolated inputs and attempts to read an RS485 soil sensor. The board's RS485 pins and the sensor's register map have not been verified on the actual hardware. Do not connect a real pump until wiring, readings and safety behavior have been checked with a low-voltage test load.
 
 ## Board I/O
 
@@ -17,6 +17,24 @@ The X8 board does not connect each relay to a separate ESP32 GPIO. Its relays an
 Firmware initializes every relay to **OFF**. Relay numbers in MQTT and Home Assistant are 1–8, matching the PCB labels. Input 1–8 states are debounced and reported as `ON` when active, `OFF` otherwise.
 
 The board is powered from its marked 9–24 V DC input. Check the board/sensor specifications and wiring before connecting external signals. Relay contacts can switch hazardous voltages; disconnect power while wiring and use suitable enclosures and protection.
+
+### Experimental RS485 soil sensor
+
+The code assumes GPIO 18 = RX, 19 = TX, 32 = DE/RE for the X8 board. **This mapping is unverified**; confirm it against the exact board schematic before powering a sensor. The old project used conflicting pins and baud rates.
+
+The test configuration in `include/app_config.h` uses Modbus RTU slave 1, 9600 baud, 8N1, function 03, starting register 0, eight registers. It interprets the first seven as moisture / 10, signed temperature / 10, pH / 10, EC, nitrogen, phosphorus and potassium. This order and scaling come from the old code, not a sensor datasheet. Timeout, invalid frame, CRC mismatch or out-of-range moisture/pH marks the sensor offline; no simulated values are published.
+
+Wire RS485 A to sensor A and B to sensor B. Power the sensor according to its own voltage and wiring documentation, not from A/B. Confirm polarity and signal reference against the sensor and board specifications.
+
+### Irrigation test
+
+- On startup, all relays are commanded OFF and the mode is `MANUAL`.
+- Select `AUTO` only after a valid soil reading. Relay 6 turns ON below 50% and OFF at or above 70%, retaining its state between thresholds.
+- If the sensor fails in AUTO, relay 6 turns OFF and the mode switches to MANUAL. Re-enable AUTO explicitly after the sensor recovers.
+- Relay 6 can be operated manually even when the sensor is offline. In AUTO, a relay 6 `OFF` command stops the pump and switches to MANUAL; other manual relay 6 commands are rejected.
+- Relay 6 is switched off after 60 seconds continuously ON in either mode, with a latched pump timeout alarm. Send relay 6 `OFF` in MANUAL to clear it before starting again.
+
+The 60-second limit is a software check, not an independent safety device: blocking network calls or hardware failure can delay or prevent shutdown. Use an independent hardware cutoff and protection appropriate for the pump. The MQTT relay state is the **commanded state**, not feedback from the relay contacts or the pump.
 
 ## Build and configure
 
@@ -39,9 +57,16 @@ The serial monitor uses 115200 baud. MQTT username and password may be left empt
 | `smartgarden/relay/1/state` … `smartgarden/relay/8/state` | Board → broker | Retained `ON` / `OFF` |
 | `smartgarden/relay/1/set` … `smartgarden/relay/8/set` | Broker → board | `ON`, `OFF`, `TOGGLE`, `1`, or `0` |
 | `smartgarden/input/1/state` … `smartgarden/input/8/state` | Board → broker | Retained `ON` / `OFF` |
+| `smartgarden/mode/set`, `smartgarden/mode/state` | Both | `MANUAL` / `AUTO` |
+| `smartgarden/pump/alarm` | Board → broker | Retained `ON` on timeout, otherwise `OFF` |
+| `smartgarden/sensors/status` | Board → broker | Retained `online` / `offline` |
+| `smartgarden/sensors/soil_moisture/state` | Board → broker | Retained percentage, only when valid |
+| `smartgarden/sensors/soil_temp/state`, `ph/state`, `ec/state`, `nitrogen/state`, `phosphorus/state`, `potassium/state` | Board → broker | Retained values, only when valid; all paths begin with `smartgarden/sensors/` |
 | `smartgarden/status` | Board → broker | Retained `online` / `offline` |
 
-Home Assistant automatically discovers eight switches and eight binary sensors when `HA_DISCOVERY_ENABLED` is enabled. Relay commands can also be sent manually, for example:
+Home Assistant automatically discovers the relay switches, inputs, sensor values, mode and fault indicators when `HA_DISCOVERY_ENABLED` is enabled. Sensor entities become unavailable on sensor failure. Do **not** publish retained commands: a broker can replay them after reconnect and the MQTT client cannot distinguish replayed commands.
+
+Relay commands can also be sent manually, for example:
 
 ```sh
 mosquitto_pub -h 192.168.1.100 -t smartgarden/relay/1/set -m ON
@@ -59,8 +84,18 @@ include/
 src/
   board_io.cpp       74HC595 relay output and 74HC165 input handling
   relay_manager.cpp  Eight-relay control
-  smartgarden.cpp    Wi-Fi, MQTT, Home Assistant discovery and input polling
+  soil_modbus.cpp    Experimental Modbus CRC and response decoding
+  smartgarden.cpp    Network, input polling, RS485 and irrigation logic
 platformio.ini       ESP32 Arduino build configuration
 ```
 
-The RS485 terminals are not used by this firmware. A soil sensor or other Modbus device needs its model, baud rate, slave address and register map before it can be integrated safely.
+Only the four firmware source files listed in `platformio.ini` are built. Older crop profiles, DHT, climate and zone modules are not integrated in this experimental firmware.
+
+Run the host-side simulator (not a substitute for an ESP32 build or physical testing):
+
+```sh
+g++ -std=c++11 -Wall -Wextra -Werror -Itest/host -Iinclude \
+  test/host/test_firmware.cpp src/soil_modbus.cpp src/board_io.cpp \
+  src/relay_manager.cpp -o /tmp/smartgarden-host-tests
+/tmp/smartgarden-host-tests
+```

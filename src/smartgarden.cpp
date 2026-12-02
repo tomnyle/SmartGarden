@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <HardwareSerial.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -8,11 +9,16 @@
 #include "board_io.h"
 #include "pins.h"
 #include "relay_manager.h"
+#include "soil_modbus.h"
 
 namespace
 {
 constexpr char MQTT_ROOT[] = "smartgarden";
 constexpr char MQTT_AVAILABILITY_TOPIC[] = "smartgarden/status";
+constexpr char SOIL_STATUS_TOPIC[] = "smartgarden/sensors/status";
+constexpr char MODE_STATE_TOPIC[] = "smartgarden/mode/state";
+constexpr char MODE_COMMAND_TOPIC[] = "smartgarden/mode/set";
+constexpr char PUMP_ALARM_TOPIC[] = "smartgarden/pump/alarm";
 constexpr unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
 constexpr unsigned long INPUT_SCAN_INTERVAL_MS = 10;
 constexpr unsigned long INPUT_DEBOUNCE_MS = 40;
@@ -20,6 +26,20 @@ constexpr unsigned long INPUT_DEBOUNCE_MS = 40;
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
 RelayManager relayManager;
+HardwareSerial soilSerial(2);
+
+enum class ControlMode { Manual, Auto };
+ControlMode controlMode = ControlMode::Manual;
+bool soilValid = false;
+bool pumpTimeout = false;
+unsigned long pumpStartedAt = 0;
+SoilReading soil = {};
+bool soilRequestPending = false;
+unsigned long soilRequestTime = 0;
+unsigned long lastSoilRequest = 0;
+unsigned long lastSoilSuccess = 0;
+uint8_t soilFrame[21] = {};
+unsigned soilFrameLength = 0;
 
 uint8_t stableInputMask = 0;
 uint8_t candidateInputMask = 0;
@@ -27,6 +47,11 @@ unsigned long inputCandidateSince[NUM_INPUTS] = {};
 unsigned long lastInputScan = 0;
 unsigned long lastWifiAttempt = 0;
 unsigned long lastMqttAttempt = 0;
+
+void publishControlState();
+void publishSoilReading();
+void setPump(bool on);
+void soilFailure(const char *reason);
 
 void makeRelayTopic(char *topic, size_t topicSize, uint8_t relay, const char *suffix)
 {
@@ -73,6 +98,18 @@ void publishAllStates()
     {
         publishInputState(input);
     }
+    publishControlState();
+    if (soilValid)
+    {
+        publishSoilReading();
+    }
+}
+
+void publishControlState()
+{
+    publishRetained(MODE_STATE_TOPIC, controlMode == ControlMode::Auto ? "AUTO" : "MANUAL");
+    publishRetained(PUMP_ALARM_TOPIC, pumpTimeout ? "ON" : "OFF");
+    publishRetained(SOIL_STATUS_TOPIC, soilValid ? "online" : "offline");
 }
 
 void publishDiscovery()
@@ -125,6 +162,59 @@ void publishDiscovery()
                  device, MQTT_AVAILABILITY_TOPIC);
         publishRetained(configTopic, payload);
     }
+
+    snprintf(payload, sizeof(payload),
+             "{\"name\":\"Control mode\",\"unique_id\":\"smartgarden_control_mode\","
+             "\"state_topic\":\"%s\",\"command_topic\":\"%s\","
+             "\"options\":[\"MANUAL\",\"AUTO\"],%s,"
+             "\"availability_topic\":\"%s\"}",
+             MODE_STATE_TOPIC, MODE_COMMAND_TOPIC, device, MQTT_AVAILABILITY_TOPIC);
+    publishRetained(HA_DISCOVERY_PREFIX "/select/smartgarden_control_mode/config", payload);
+
+    snprintf(payload, sizeof(payload),
+             "{\"name\":\"Pump timeout\",\"unique_id\":\"smartgarden_pump_timeout\","
+             "\"state_topic\":\"%s\",\"payload_on\":\"ON\",\"payload_off\":\"OFF\","
+             "\"device_class\":\"problem\",%s,\"availability_topic\":\"%s\"}",
+             PUMP_ALARM_TOPIC, device, MQTT_AVAILABILITY_TOPIC);
+    publishRetained(HA_DISCOVERY_PREFIX "/binary_sensor/smartgarden_pump_timeout/config", payload);
+
+    snprintf(payload, sizeof(payload),
+             "{\"name\":\"Soil sensor fault\",\"unique_id\":\"smartgarden_soil_fault\","
+             "\"state_topic\":\"%s\",\"payload_on\":\"offline\","
+             "\"payload_off\":\"online\",\"device_class\":\"problem\",%s,"
+             "\"availability_topic\":\"%s\"}", SOIL_STATUS_TOPIC, device,
+             MQTT_AVAILABILITY_TOPIC);
+    publishRetained(HA_DISCOVERY_PREFIX "/binary_sensor/smartgarden_soil_fault/config", payload);
+
+    struct SensorDiscovery
+    {
+        const char *id;
+        const char *name;
+        const char *unit;
+    };
+    const SensorDiscovery sensors[] = {
+        {"soil_moisture", "Soil moisture", "%"},
+        {"soil_temp", "Soil temperature", "°C"},
+        {"ph", "Soil pH", ""},
+        {"ec", "Soil EC", "µS/cm"},
+        {"nitrogen", "Soil nitrogen", "mg/kg"},
+        {"phosphorus", "Soil phosphorus", "mg/kg"},
+        {"potassium", "Soil potassium", "mg/kg"}
+    };
+    for (const SensorDiscovery &sensor : sensors)
+    {
+        snprintf(configTopic, sizeof(configTopic), "%s/sensor/smartgarden_%s/config",
+                 HA_DISCOVERY_PREFIX, sensor.id);
+        snprintf(payload, sizeof(payload),
+                 "{\"name\":\"%s\",\"unique_id\":\"smartgarden_%s\","
+                 "\"state_topic\":\"smartgarden/sensors/%s/state\","
+                 "\"unit_of_measurement\":\"%s\",\"state_class\":\"measurement\",%s,"
+                 "\"availability\":[{\"topic\":\"%s\"},{\"topic\":\"%s\"}],"
+                 "\"availability_mode\":\"all\"}",
+                 sensor.name, sensor.id, sensor.id, sensor.unit, device,
+                 MQTT_AVAILABILITY_TOPIC, SOIL_STATUS_TOPIC);
+        publishRetained(configTopic, payload);
+    }
 }
 
 void mqttCallback(char *topic, byte *payload, unsigned int length)
@@ -139,6 +229,32 @@ void mqttCallback(char *topic, byte *payload, unsigned int length)
     memcpy(command, payload, length);
     command[length] = '\0';
 
+    if (strcmp(topic, MODE_COMMAND_TOPIC) == 0)
+    {
+        if (strcmp(command, "MANUAL") == 0)
+        {
+            if (controlMode == ControlMode::Auto)
+            {
+                setPump(false);
+            }
+            controlMode = ControlMode::Manual;
+        }
+        else if (strcmp(command, "AUTO") == 0 && soilValid && !pumpTimeout)
+        {
+            if (controlMode != ControlMode::Auto)
+            {
+                setPump(false);
+            }
+            controlMode = ControlMode::Auto;
+        }
+        else
+        {
+            Serial.println("[Control] AUTO requires a valid soil reading and no pump timeout");
+        }
+        publishControlState();
+        return;
+    }
+
     unsigned int relayNumber = 0;
     char trailingCharacter = '\0';
     if (sscanf(topic, "smartgarden/relay/%u/set%c",
@@ -149,6 +265,35 @@ void mqttCallback(char *topic, byte *payload, unsigned int length)
     }
 
     const uint8_t relay = static_cast<uint8_t>(relayNumber - 1);
+    if (relay == IRRIGATION_RELAY_INDEX)
+    {
+        if (strcmp(command, "OFF") == 0 || strcmp(command, "0") == 0)
+        {
+            controlMode = ControlMode::Manual;
+            setPump(false);
+            pumpTimeout = false;
+            publishControlState();
+        }
+        else if (controlMode != ControlMode::Manual || pumpTimeout)
+        {
+            Serial.println("[Control] Pump manual command rejected in AUTO or during timeout alarm");
+        }
+        else if (strcmp(command, "ON") == 0 || strcmp(command, "1") == 0)
+        {
+            setPump(true);
+        }
+        else if (strcmp(command, "TOGGLE") == 0)
+        {
+            setPump(!relayManager.getRelayState(relay));
+        }
+        else
+        {
+            Serial.println("[Control] Invalid pump command");
+        }
+        publishRelayState(relay);
+        return;
+    }
+
     if (strcmp(command, "ON") == 0 || strcmp(command, "1") == 0)
     {
         relayManager.setRelay(relay, true);
@@ -206,9 +351,155 @@ void connectMqtt()
             Serial.printf("[MQTT] Subscribe failed: %s\n", commandTopic);
         }
     }
+    if (!mqttClient.subscribe(MODE_COMMAND_TOPIC))
+    {
+        Serial.printf("[MQTT] Subscribe failed: %s\n", MODE_COMMAND_TOPIC);
+    }
 
     publishDiscovery();
     publishAllStates();
+}
+
+void setPump(bool on)
+{
+    const bool wasOn = relayManager.getRelayState(IRRIGATION_RELAY_INDEX);
+    if (wasOn == on)
+    {
+        return;
+    }
+    if (on)
+    {
+        pumpStartedAt = millis();
+    }
+    relayManager.setRelay(IRRIGATION_RELAY_INDEX, on);
+    publishRelayState(IRRIGATION_RELAY_INDEX);
+}
+
+void checkPumpTimeout()
+{
+    if (relayManager.getRelayState(IRRIGATION_RELAY_INDEX) &&
+        millis() - pumpStartedAt >= SOIL_PUMP_MAX_ON_MS)
+    {
+        setPump(false);
+        controlMode = ControlMode::Manual;
+        pumpTimeout = true;
+        Serial.println("[Control] Pump timeout; send relay 6 OFF to clear alarm");
+        publishControlState();
+    }
+}
+
+void publishSoilReading()
+{
+    char value[24];
+    struct SoilValue
+    {
+        const char *topic;
+        float value;
+        unsigned precision;
+    };
+    const SoilValue values[] = {
+        {"smartgarden/sensors/soil_moisture/state", soil.moisture, 1},
+        {"smartgarden/sensors/soil_temp/state", soil.temperature, 1},
+        {"smartgarden/sensors/ph/state", soil.ph, 1},
+        {"smartgarden/sensors/ec/state", static_cast<float>(soil.ec), 0},
+        {"smartgarden/sensors/nitrogen/state", static_cast<float>(soil.nitrogen), 0},
+        {"smartgarden/sensors/phosphorus/state", static_cast<float>(soil.phosphorus), 0},
+        {"smartgarden/sensors/potassium/state", static_cast<float>(soil.potassium), 0}
+    };
+    for (const SoilValue &item : values)
+    {
+        snprintf(value, sizeof(value), "%.*f", static_cast<int>(item.precision), item.value);
+        publishRetained(item.topic, value);
+    }
+}
+
+void soilFailure(const char *reason)
+{
+    Serial.printf("[RS485] Soil sensor unavailable: %s\n", reason);
+    soilValid = false;
+    if (controlMode == ControlMode::Auto)
+    {
+        setPump(false);
+        controlMode = ControlMode::Manual;
+    }
+    publishControlState();
+}
+
+void scanSoilSensor()
+{
+    const unsigned long now = millis();
+    if (soilValid && now - lastSoilSuccess > SENSOR_READ_INTERVAL + RS485_READ_TIMEOUT + 1000UL)
+    {
+        soilFailure("stale data");
+    }
+
+    if (soilRequestPending)
+    {
+        while (soilSerial.available() && soilFrameLength < sizeof(soilFrame))
+        {
+            soilFrame[soilFrameLength++] = static_cast<uint8_t>(soilSerial.read());
+        }
+        if (soilFrameLength == sizeof(soilFrame))
+        {
+            soilRequestPending = false;
+            SoilReading decoded;
+            if (!decodeSoilResponse(soilFrame, soilFrameLength, SOIL_MODBUS_SLAVE_ID, decoded))
+            {
+                soilFailure("invalid frame, CRC, or measurement");
+                return;
+            }
+            soil = decoded;
+            soilValid = true;
+            lastSoilSuccess = now;
+            publishSoilReading();
+            publishControlState();
+            Serial.printf("[RS485] Soil moisture %.1f%%\n", soil.moisture);
+        }
+        else if (now - soilRequestTime >= RS485_READ_TIMEOUT)
+        {
+            soilRequestPending = false;
+            soilFailure("response timeout or incomplete frame");
+        }
+        return;
+    }
+
+    if (now - lastSoilRequest < SENSOR_READ_INTERVAL)
+    {
+        return;
+    }
+    lastSoilRequest = now;
+    while (soilSerial.available())
+    {
+        soilSerial.read();
+    }
+    uint8_t request[] = {SOIL_MODBUS_SLAVE_ID, 3, 0, 0, 0, 8, 0, 0};
+    const uint16_t crc = modbusCrc(request, 6);
+    request[6] = static_cast<uint8_t>(crc);
+    request[7] = static_cast<uint8_t>(crc >> 8);
+
+    digitalWrite(SOIL_RS485_DE_PIN, HIGH);
+    soilSerial.write(request, sizeof(request));
+    soilSerial.flush();
+    digitalWrite(SOIL_RS485_DE_PIN, LOW);
+    soilFrameLength = 0;
+    soilRequestTime = millis();
+    soilRequestPending = true;
+}
+
+void updateAutoControl()
+{
+    if (controlMode != ControlMode::Auto || !soilValid || pumpTimeout)
+    {
+        return;
+    }
+    if (soil.moisture < SOIL_MOISTURE_ON_PERCENT)
+    {
+        setPump(true);
+    }
+    else if (soil.moisture >= SOIL_MOISTURE_OFF_PERCENT)
+    {
+        setPump(false);
+    }
 }
 
 void scanInputs()
@@ -265,9 +556,15 @@ void setup()
         inputCandidateSince[input] = now;
     }
 
+    pinMode(SOIL_RS485_DE_PIN, OUTPUT);
+    digitalWrite(SOIL_RS485_DE_PIN, LOW);
+    soilSerial.begin(RS485_BAUD_RATE, SERIAL_8N1, SOIL_RS485_RX_PIN, SOIL_RS485_TX_PIN);
+    Serial.println("[RS485] Experimental X8 pinout and legacy sensor register map");
+
     mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
     mqttClient.setCallback(mqttCallback);
     mqttClient.setKeepAlive(30);
+    mqttClient.setSocketTimeout(1);
     if (!mqttClient.setBufferSize(MQTT_BUFFER_SIZE))
     {
         Serial.println("[MQTT] Could not allocate the configured packet buffer");
@@ -281,6 +578,11 @@ void setup()
 
 void loop()
 {
+    checkPumpTimeout();
+    scanSoilSensor();
+    updateAutoControl();
+    scanInputs();
+
     const unsigned long now = millis();
     if (WiFi.status() != WL_CONNECTED &&
         now - lastWifiAttempt >= WIFI_RETRY_INTERVAL_MS)
@@ -301,6 +603,5 @@ void loop()
         mqttClient.loop();
     }
 
-    scanInputs();
     delay(1);
 }
