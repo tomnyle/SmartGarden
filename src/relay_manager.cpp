@@ -1,61 +1,44 @@
 #include "relay_manager.h"
+#include "board_io.h"
 #include <Arduino.h>
 
-RelayManager::RelayManager()
-{
-    for (int i = 0; i < NUM_RELAYS; i++)
-    {
-        relayStates[i] = false;
-    }
-}
+RelayManager::RelayManager() : relayMask(0) {}
 
 void RelayManager::begin()
 {
-    Serial.println("[RelayManager] Initializing relays...");
-    
-    // Initialize all relay pins
-    for (int i = 0; i < NUM_RELAYS; i++)
-    {
-        pinMode(RELAY_PINS[i], OUTPUT);
-        // Turn off all relays (HIGH = OFF for active-low relay modules)
-        digitalWrite(RELAY_PINS[i], HIGH);
-        relayStates[i] = false;
-    }
-    
-    Serial.println("[RelayManager] All relays initialized");
+    relayMask = 0;
+    boardIOBegin();
+    Serial.println("[RelayManager] Eight shift-register relays initialized OFF");
 }
 
 bool RelayManager::setRelay(uint8_t index, bool state)
 {
     if (index >= NUM_RELAYS)
     {
-        Serial.printf("[RelayManager] Invalid relay index: %u\n", index);
+        Serial.printf("[RelayManager] Invalid relay index: %u\n",
+                      static_cast<unsigned>(index));
         return false;
     }
     
-    relayStates[index] = state;
-    // Active-low: LOW = ON, HIGH = OFF
-    digitalWrite(RELAY_PINS[index], state ? LOW : HIGH);
+    const uint8_t bit = static_cast<uint8_t>(1U << index);
+    relayMask = state ? static_cast<uint8_t>(relayMask | bit)
+                      : static_cast<uint8_t>(relayMask & ~bit);
+    boardWriteRelayMask(relayMask);
     
-    Serial.printf("[RelayManager] Relay %u -> %s\n", index + 1, state ? "ON" : "OFF");
+    Serial.printf("[RelayManager] Relay %u -> %s\n",
+                  static_cast<unsigned>(index) + 1U, state ? "ON" : "OFF");
     return true;
 }
 
 bool RelayManager::getRelayState(uint8_t index) const
 {
-    if (index >= NUM_RELAYS)
-    {
-        return false;
-    }
-    return relayStates[index];
+    return index < NUM_RELAYS && (relayMask & (1U << index)) != 0;
 }
 
 void RelayManager::setAllRelays(bool state)
 {
-    for (int i = 0; i < NUM_RELAYS; i++)
-    {
-        setRelay(i, state);
-    }
+    relayMask = state ? 0xFF : 0;
+    boardWriteRelayMask(relayMask);
 }
 
 bool RelayManager::toggleRelay(uint8_t index)
@@ -64,25 +47,16 @@ bool RelayManager::toggleRelay(uint8_t index)
     {
         return false;
     }
-    return setRelay(index, !relayStates[index]);
-}
-
-uint8_t RelayManager::getRelayPin(uint8_t index) const
-{
-    if (index >= NUM_RELAYS)
-    {
-        return 0;
-    }
-    return RELAY_PINS[index];
+    return setRelay(index, !getRelayState(index));
 }
 
 void RelayManager::printStatus() const
 {
     Serial.println("\n========== Relay Status ==========");
-    for (int i = 0; i < NUM_RELAYS; i++)
+    for (uint8_t i = 0; i < NUM_RELAYS; i++)
     {
-        Serial.printf("Relay %d (Pin %d): %s\n", i + 1, RELAY_PINS[i], 
-                     relayStates[i] ? "ON" : "OFF");
+        Serial.printf("Relay %u: %s\n", static_cast<unsigned>(i) + 1U,
+                      getRelayState(i) ? "ON" : "OFF");
     }
     Serial.println("==================================\n");
 }

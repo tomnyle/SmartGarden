@@ -4,12 +4,20 @@
 #include <stdint.h>
 #include <time.h>
 
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+
 #define APP_VERSION "1.0.0"
 #define APP_NAME "SmartGarden"
 #define DEBUG_MODE 1
 
-#define WIFI_SSID "Le Danh"
-#define WIFI_PASSWORD "123456789"
+#ifndef WIFI_SSID
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#endif
+#ifndef WIFI_PASSWORD
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#endif
 #define WIFI_TIMEOUT 20000
 
 // ==================== HOME ASSISTANT MQTT DISCOVERY ====================
@@ -21,10 +29,16 @@
 #define MQTT_DEVICE_NAME "Smart Garden"
 
 // Home Assistant MQTT Broker
-#define MQTT_BROKER "192.168.100.168"
+#ifndef MQTT_BROKER
+#define MQTT_BROKER "192.168.1.100"
+#endif
 #define MQTT_PORT 1883
-#define MQTT_USERNAME "homer"
-#define MQTT_PASSWORD "Danh@@@1992"
+#ifndef MQTT_USERNAME
+#define MQTT_USERNAME ""
+#endif
+#ifndef MQTT_PASSWORD
+#define MQTT_PASSWORD ""
+#endif
 #define MQTT_RECONNECT_INTERVAL 5000
 #define MQTT_BUFFER_SIZE 512
 
@@ -39,6 +53,7 @@
 #define MQTT_TOPIC_NITROGEN HA_DISCOVERY_PREFIX "/sensor/smartgarden_nitrogen/state"
 #define MQTT_TOPIC_PHOSPHORUS HA_DISCOVERY_PREFIX "/sensor/smartgarden_phosphorus/state"
 #define MQTT_TOPIC_POTASSIUM HA_DISCOVERY_PREFIX "/sensor/smartgarden_potassium/state"
+#define MQTT_TOPIC_LIGHT_INTENSITY "smartgarden/sensors/light_lux/state"
 
 // Relay/Switch Topics - State & Command
 #define MQTT_TOPIC_FAN HA_DISCOVERY_PREFIX "/switch/smartgarden_fan/state"
@@ -62,8 +77,21 @@
 // ==================== SENSOR CONFIGURATION ====================
 #define SENSOR_READ_INTERVAL 5000
 #define DHT_READ_TIMEOUT 2000
+#define AIR_DHT_PIN 5
+#define LIGHT_I2C_SDA_PIN 21
+#define LIGHT_I2C_SCL_PIN 22
+#define BH1750_I2C_ADDRESS 0x23
+#define BH1750_READ_TIMEOUT 200
 #define RS485_BAUD_RATE 9600
 #define RS485_READ_TIMEOUT 1000
+// Experimental X8 RS485 pinout; verify against the exact board revision.
+#define SOIL_RS485_RX_PIN 18
+#define SOIL_RS485_TX_PIN 19
+#define SOIL_RS485_DE_PIN 32
+#define SOIL_MODBUS_SLAVE_ID 1
+#define SOIL_MOISTURE_ON_PERCENT 50.0f
+#define SOIL_MOISTURE_OFF_PERCENT 70.0f
+#define SOIL_PUMP_MAX_ON_MS 60000UL
 
 // ==================== CLIMATE CONTROL ====================
 #define CLIMATE_CONTROL_INTERVAL 10000

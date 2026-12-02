@@ -4,7 +4,6 @@
 #include <stdint.h>
 #include "pins.h"
 
-#define NUM_RELAYS 8
 #define RELAY_ON true
 #define RELAY_OFF false
 
@@ -31,14 +30,11 @@ public:
     // Toggle relay
     bool toggleRelay(uint8_t index);
     
-    // Get relay pin
-    uint8_t getRelayPin(uint8_t index) const;
-    
     // Print status
     void printStatus() const;
     
 private:
-    bool relayStates[NUM_RELAYS];
+    uint8_t relayMask;
 };
 
 #endif // RELAY_MANAGER_H
