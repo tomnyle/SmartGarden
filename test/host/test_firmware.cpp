@@ -12,6 +12,7 @@ uint8_t fakeDataLevel = 0;
 uint8_t fakeLatchLevel = 0;
 FakeSerial Serial;
 FakeWiFi WiFi;
+FakeESP ESP;
 
 #include "../../src/smartgarden.cpp"
 
@@ -40,6 +41,21 @@ static void respond(uint16_t moisture)
 int main()
 {
     setup();
+    publishDiscovery();
+    assert(mqttClient.failedPublishes == 0);
+    const char *sensorIds[] = {
+        "soil_moisture", "soil_temp", "ph", "ec", "nitrogen", "phosphorus", "potassium",
+        "wifi_rssi", "uptime", "free_heap"
+    };
+    for (const char *id : sensorIds)
+    {
+        const std::string topic = std::string("homeassistant/sensor/smartgarden_") + id + "/config";
+        assert(mqttClient.messages.count(topic) == 1);
+    }
+    publishAllStates();
+    assert(mqttClient.messages["smartgarden/diagnostics/wifi_rssi/state"] == "-65");
+    assert(mqttClient.messages["smartgarden/diagnostics/free_heap/state"] == "123456");
+    assert(mqttClient.messages.count("smartgarden/sensors/soil_moisture/state") == 0);
     assert(!relayManager.getRelayState(IRRIGATION_RELAY_INDEX));
     command(MODE_COMMAND_TOPIC, "AUTO");
     assert(controlMode == ControlMode::Manual);
@@ -53,6 +69,12 @@ int main()
     scanSoilSensor();
     assert(soilValid && soil.moisture == 49.0f);
     assert(mqttClient.messages["smartgarden/sensors/soil_moisture/state"] == "49.0");
+    assert(mqttClient.messages["smartgarden/sensors/soil_temp/state"] == "20.0");
+    assert(mqttClient.messages["smartgarden/sensors/ph/state"] == "6.8");
+    assert(mqttClient.messages["smartgarden/sensors/ec/state"] == "1200");
+    assert(mqttClient.messages["smartgarden/sensors/nitrogen/state"] == "45");
+    assert(mqttClient.messages["smartgarden/sensors/phosphorus/state"] == "35");
+    assert(mqttClient.messages["smartgarden/sensors/potassium/state"] == "50");
     command(MODE_COMMAND_TOPIC, "AUTO");
     updateAutoControl();
     assert(relayManager.getRelayState(IRRIGATION_RELAY_INDEX));
@@ -82,6 +104,8 @@ int main()
     assert(!soilValid && controlMode == ControlMode::Manual);
     assert(!relayManager.getRelayState(IRRIGATION_RELAY_INDEX));
     assert(mqttClient.messages[SOIL_STATUS_TOPIC] == "offline");
+    publishDiagnostics();
+    assert(mqttClient.messages["smartgarden/diagnostics/wifi_rssi/state"] == "-65");
 
     command("smartgarden/relay/6/set", "ON");
     assert(relayManager.getRelayState(IRRIGATION_RELAY_INDEX));
@@ -128,4 +152,9 @@ int main()
     invalid[19] = static_cast<uint8_t>(outOfRangeCrc);
     invalid[20] = static_cast<uint8_t>(outOfRangeCrc >> 8);
     assert(!decodeSoilResponse(invalid, sizeof(invalid), 1, reading));
+    fakeMillis += DIAGNOSTIC_INTERVAL_MS;
+    loop();
+    assert(mqttClient.messages["smartgarden/diagnostics/uptime/state"] ==
+           std::to_string(fakeMillis / 1000UL));
+    assert(mqttClient.failedPublishes == 0);
 }

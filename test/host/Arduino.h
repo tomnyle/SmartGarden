@@ -27,6 +27,11 @@ struct FakeSerial
     void println(const char * = "") {}
 };
 extern FakeSerial Serial;
+struct FakeESP
+{
+    uint32_t getFreeHeap() { return 123456; }
+};
+extern FakeESP ESP;
 
 inline unsigned long millis() { return fakeMillis; }
 inline void delay(unsigned long ms) { fakeMillis += ms; }

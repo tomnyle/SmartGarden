@@ -7,6 +7,7 @@ struct FakeWiFi
     void begin(const char *, const char *) {}
     int status() { return 3; }
     bool reconnect() { return true; }
+    int32_t RSSI() { return -65; }
 };
 extern FakeWiFi WiFi;
 #define WIFI_STA 1

@@ -13,10 +13,15 @@ public:
     void setCallback(void (*)(char *, byte *, unsigned int)) {}
     void setKeepAlive(uint16_t) {}
     void setSocketTimeout(uint16_t) {}
-    bool setBufferSize(uint16_t) { return true; }
+    bool setBufferSize(uint16_t size) { bufferSize = size; return true; }
     bool connected() { return isConnected; }
     bool publish(const char *topic, const char *payload, bool)
     {
+        if (5 + 2 + strlen(topic) + strlen(payload) > bufferSize)
+        {
+            ++failedPublishes;
+            return false;
+        }
         messages[topic] = payload;
         return true;
     }
@@ -29,6 +34,8 @@ public:
     bool loop() { return true; }
 
     bool isConnected = true;
+    uint16_t bufferSize = 256;
+    unsigned failedPublishes = 0;
     std::map<std::string, std::string> messages;
 };
 #endif

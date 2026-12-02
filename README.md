@@ -62,9 +62,14 @@ The serial monitor uses 115200 baud. MQTT username and password may be left empt
 | `smartgarden/sensors/status` | Board → broker | Retained `online` / `offline` |
 | `smartgarden/sensors/soil_moisture/state` | Board → broker | Retained percentage, only when valid |
 | `smartgarden/sensors/soil_temp/state`, `ph/state`, `ec/state`, `nitrogen/state`, `phosphorus/state`, `potassium/state` | Board → broker | Retained values, only when valid; all paths begin with `smartgarden/sensors/` |
+| `smartgarden/diagnostics/wifi_rssi/state` | Board → broker | Wi-Fi signal strength in dBm |
+| `smartgarden/diagnostics/uptime/state` | Board → broker | Seconds since startup |
+| `smartgarden/diagnostics/free_heap/state` | Board → broker | Available heap memory in bytes |
 | `smartgarden/status` | Board → broker | Retained `online` / `offline` |
 
 Home Assistant automatically discovers the relay switches, inputs, sensor values, mode and fault indicators when `HA_DISCOVERY_ENABLED` is enabled. Sensor entities become unavailable on sensor failure. Do **not** publish retained commands: a broker can replay them after reconnect and the MQTT client cannot distinguish replayed commands.
+
+The seven soil measurements are moisture, temperature, pH, EC, nitrogen, phosphorus and potassium. WiFi RSSI, Uptime and Free Heap are separate diagnostic entities published on MQTT connection and every 30 seconds; they remain available when the soil sensor fails. In Home Assistant, open the MQTT device's entity list to find diagnostic entities and add them to your dashboard if they are not shown automatically. Old Fan/Heater/Cooler entities are not used by this firmware; select Relay 1-8 instead.
 
 Relay commands can also be sent manually, for example:
 

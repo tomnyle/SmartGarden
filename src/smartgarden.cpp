@@ -22,6 +22,7 @@ constexpr char PUMP_ALARM_TOPIC[] = "smartgarden/pump/alarm";
 constexpr unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
 constexpr unsigned long INPUT_SCAN_INTERVAL_MS = 10;
 constexpr unsigned long INPUT_DEBOUNCE_MS = 40;
+constexpr unsigned long DIAGNOSTIC_INTERVAL_MS = 30000;
 
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
@@ -47,9 +48,11 @@ unsigned long inputCandidateSince[NUM_INPUTS] = {};
 unsigned long lastInputScan = 0;
 unsigned long lastWifiAttempt = 0;
 unsigned long lastMqttAttempt = 0;
+unsigned long lastDiagnosticPublish = 0;
 
 void publishControlState();
 void publishSoilReading();
+void publishDiagnostics();
 void setPump(bool on);
 void soilFailure(const char *reason);
 
@@ -103,6 +106,19 @@ void publishAllStates()
     {
         publishSoilReading();
     }
+    publishDiagnostics();
+}
+
+void publishDiagnostics()
+{
+    char value[24];
+    snprintf(value, sizeof(value), "%ld", static_cast<long>(WiFi.RSSI()));
+    publishRetained("smartgarden/diagnostics/wifi_rssi/state", value);
+    snprintf(value, sizeof(value), "%lu", millis() / 1000UL);
+    publishRetained("smartgarden/diagnostics/uptime/state", value);
+    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(ESP.getFreeHeap()));
+    publishRetained("smartgarden/diagnostics/free_heap/state", value);
+    lastDiagnosticPublish = millis();
 }
 
 void publishControlState()
@@ -213,6 +229,33 @@ void publishDiscovery()
                  "\"availability_mode\":\"all\"}",
                  sensor.name, sensor.id, sensor.id, sensor.unit, device,
                  MQTT_AVAILABILITY_TOPIC, SOIL_STATUS_TOPIC);
+        publishRetained(configTopic, payload);
+    }
+
+    struct DiagnosticDiscovery
+    {
+        const char *id;
+        const char *name;
+        const char *unit;
+        const char *deviceClass;
+    };
+    const DiagnosticDiscovery diagnostics[] = {
+        {"wifi_rssi", "WiFi RSSI", "dBm", "signal_strength"},
+        {"uptime", "Uptime", "s", "duration"},
+        {"free_heap", "Free Heap", "B", "data_size"}
+    };
+    for (const DiagnosticDiscovery &diagnostic : diagnostics)
+    {
+        snprintf(configTopic, sizeof(configTopic), "%s/sensor/smartgarden_%s/config",
+                 HA_DISCOVERY_PREFIX, diagnostic.id);
+        snprintf(payload, sizeof(payload),
+                 "{\"name\":\"%s\",\"unique_id\":\"smartgarden_%s\","
+                 "\"state_topic\":\"smartgarden/diagnostics/%s/state\","
+                 "\"unit_of_measurement\":\"%s\",\"device_class\":\"%s\","
+                 "\"state_class\":\"measurement\",\"entity_category\":\"diagnostic\",%s,"
+                 "\"availability_topic\":\"%s\"}",
+                 diagnostic.name, diagnostic.id, diagnostic.id, diagnostic.unit,
+                 diagnostic.deviceClass, device, MQTT_AVAILABILITY_TOPIC);
         publishRetained(configTopic, payload);
     }
 }
@@ -601,6 +644,10 @@ void loop()
     if (mqttClient.connected())
     {
         mqttClient.loop();
+        if (millis() - lastDiagnosticPublish >= DIAGNOSTIC_INTERVAL_MS)
+        {
+            publishDiagnostics();
+        }
     }
 
     delay(1);
