@@ -3,6 +3,7 @@
 #include <PubSubClient.h>
 #include <HardwareSerial.h>
 #include <DHT.h>
+#include <Wire.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,6 +20,7 @@ constexpr char MQTT_ROOT[] = "smartgarden";
 constexpr char MQTT_AVAILABILITY_TOPIC[] = "smartgarden/status";
 constexpr char SOIL_STATUS_TOPIC[] = "smartgarden/sensors/status";
 constexpr char AIR_STATUS_TOPIC[] = "smartgarden/sensors/air/status";
+constexpr char LIGHT_STATUS_TOPIC[] = "smartgarden/sensors/light/status";
 constexpr char MODE_STATE_TOPIC[] = "smartgarden/mode/state";
 constexpr char MODE_COMMAND_TOPIC[] = "smartgarden/mode/set";
 constexpr char PUMP_ALARM_TOPIC[] = "smartgarden/pump/alarm";
@@ -36,6 +38,11 @@ bool airValid = false;
 float airTemperature = 0;
 float airHumidity = 0;
 unsigned long lastAirRead = 0;
+bool lightValid = false;
+float lightLux = 0;
+unsigned long lastLightRead = 0;
+bool lightRequestPending = false;
+unsigned long lightRequestTime = 0;
 
 enum class ControlMode { Manual, Auto };
 ControlMode controlMode = ControlMode::Manual;
@@ -62,6 +69,7 @@ void publishControlState();
 void publishSoilReading();
 void publishDiagnostics();
 void publishAirReading();
+void publishLightReading();
 void setPump(bool on);
 void soilFailure(const char *reason);
 
@@ -117,6 +125,7 @@ void publishAllStates()
     }
     publishDiagnostics();
     publishAirReading();
+    publishLightReading();
 }
 
 void publishAirReading()
@@ -130,6 +139,69 @@ void publishAirReading()
         publishRetained("smartgarden/sensors/air_humidity/state", value);
     }
     publishRetained(AIR_STATUS_TOPIC, airValid ? "online" : "offline");
+}
+
+void publishLightReading()
+{
+    if (lightValid)
+    {
+        char value[24];
+        snprintf(value, sizeof(value), "%.1f", lightLux);
+        publishRetained(MQTT_TOPIC_LIGHT_INTENSITY, value);
+    }
+    publishRetained(LIGHT_STATUS_TOPIC, lightValid ? "online" : "offline");
+}
+
+void scanLightSensor()
+{
+    const unsigned long now = millis();
+    if (lightRequestPending)
+    {
+        if (now - lightRequestTime < 180UL)
+        {
+            return;
+        }
+        if (Wire.requestFrom(BH1750_I2C_ADDRESS, 2U) != 2)
+        {
+            lightValid = false;
+            lightRequestPending = false;
+            publishLightReading();
+            return;
+        }
+        const uint8_t first = Wire.read();
+        const uint8_t second = Wire.read();
+        lightRequestPending = false;
+
+        const uint16_t raw = (static_cast<uint16_t>(first) << 8) | second;
+        const float lux = static_cast<float>(raw) / 1.2f;
+        lightValid = isfinite(lux) && lux >= 0.0f && lux <= 655350.0f;
+        if (lightValid)
+        {
+            lightLux = lux;
+        }
+        else
+        {
+            Serial.println("[BH1750] Invalid light reading");
+        }
+        publishLightReading();
+        return;
+    }
+
+    if (now - lastLightRead < SENSOR_READ_INTERVAL)
+    {
+        return;
+    }
+    lastLightRead = now;
+    Wire.beginTransmission(BH1750_I2C_ADDRESS);
+    Wire.write(0x10);
+    if (Wire.endTransmission() != 0)
+    {
+        lightValid = false;
+        publishLightReading();
+        return;
+    }
+    lightRequestTime = now;
+    lightRequestPending = true;
 }
 
 void scanAirSensor()
@@ -298,6 +370,18 @@ void publishDiscovery()
                  MQTT_AVAILABILITY_TOPIC, AIR_STATUS_TOPIC);
         publishRetained(configTopic, payload);
     }
+
+    snprintf(configTopic, sizeof(configTopic),
+             "%s/sensor/smartgarden_light_lux/config", HA_DISCOVERY_PREFIX);
+    snprintf(payload, sizeof(payload),
+             "{\"name\":\"Light intensity\",\"unique_id\":\"smartgarden_light_lux\","
+             "\"state_topic\":\"%s\",\"unit_of_measurement\":\"lx\","
+             "\"device_class\":\"illuminance\",\"state_class\":\"measurement\",%s,"
+             "\"availability\":[{\"topic\":\"%s\"},{\"topic\":\"%s\"}],"
+             "\"availability_mode\":\"all\"}",
+             MQTT_TOPIC_LIGHT_INTENSITY, device,
+             MQTT_AVAILABILITY_TOPIC, LIGHT_STATUS_TOPIC);
+    publishRetained(configTopic, payload);
 
     struct DiagnosticDiscovery
     {
@@ -659,6 +743,7 @@ void setup()
 
     relayManager.begin();
     airDht.begin();
+    Wire.begin(LIGHT_I2C_SDA_PIN, LIGHT_I2C_SCL_PIN);
     stableInputMask = boardReadInputMask();
     candidateInputMask = stableInputMask;
     const unsigned long now = millis();
@@ -694,6 +779,7 @@ void loop()
     updateAutoControl();
     scanInputs();
     scanAirSensor();
+    scanLightSensor();
 
     const unsigned long now = millis();
     if (WiFi.status() != WL_CONNECTED &&

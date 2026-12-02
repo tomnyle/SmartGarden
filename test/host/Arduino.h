@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "Wire.h"
 
 using byte = uint8_t;
 #define LOW 0

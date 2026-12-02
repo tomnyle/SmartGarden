@@ -32,6 +32,12 @@ Connect DHT22 DATA to the ESP32 header marked G5/GPIO5, VCC to 3.3 V and GND to 
 
 Air temperature and humidity are read every five seconds and have independent availability from the soil sensor. Failed or out-of-range DHT22 readings mark both air entities unavailable without publishing fabricated values. Air readings do not control relays in this firmware.
 
+### BH1750 light sensor on I2C
+
+Connect BH1750 SDA to GPIO21 and SCL to GPIO22. Supply the sensor at 3.3 V and connect GND to GND. The default I2C address is `0x23`; if the module uses address `0x5C`, set `BH1750_I2C_ADDRESS` in `include/app_config.h`.
+
+The sensor is read every five seconds in continuous high-resolution mode. Valid illuminance is published in lux and an availability entity tracks I2C read failures independently of the soil and DHT22 sensors.
+
 ### Irrigation test
 
 - On startup, all relays are commanded OFF and the mode is `MANUAL`.
@@ -68,6 +74,8 @@ The serial monitor uses 115200 baud. MQTT username and password may be left empt
 | `smartgarden/sensors/status` | Board → broker | Retained `online` / `offline` |
 | `smartgarden/sensors/air/status` | Board → broker | DHT22 availability, independent of RS485 |
 | `smartgarden/sensors/air_temp/state`, `smartgarden/sensors/air_humidity/state` | Board → broker | Valid air temperature in Celsius and humidity in percent |
+| `smartgarden/sensors/light_lux/state` | Board → broker | BH1750 illuminance in lux |
+| `smartgarden/sensors/light/status` | Board → broker | BH1750 availability, independent of other sensors |
 | `smartgarden/sensors/soil_moisture/state` | Board → broker | Retained percentage, only when valid |
 | `smartgarden/sensors/soil_temp/state`, `ph/state`, `ec/state`, `nitrogen/state`, `phosphorus/state`, `potassium/state` | Board → broker | Retained values, only when valid; all paths begin with `smartgarden/sensors/` |
 | `smartgarden/diagnostics/wifi_rssi/state` | Board → broker | Wi-Fi signal strength in dBm |

@@ -53,6 +53,7 @@
 #define MQTT_TOPIC_NITROGEN HA_DISCOVERY_PREFIX "/sensor/smartgarden_nitrogen/state"
 #define MQTT_TOPIC_PHOSPHORUS HA_DISCOVERY_PREFIX "/sensor/smartgarden_phosphorus/state"
 #define MQTT_TOPIC_POTASSIUM HA_DISCOVERY_PREFIX "/sensor/smartgarden_potassium/state"
+#define MQTT_TOPIC_LIGHT_INTENSITY "smartgarden/sensors/light_lux/state"
 
 // Relay/Switch Topics - State & Command
 #define MQTT_TOPIC_FAN HA_DISCOVERY_PREFIX "/switch/smartgarden_fan/state"
@@ -77,6 +78,10 @@
 #define SENSOR_READ_INTERVAL 5000
 #define DHT_READ_TIMEOUT 2000
 #define AIR_DHT_PIN 5
+#define LIGHT_I2C_SDA_PIN 21
+#define LIGHT_I2C_SCL_PIN 22
+#define BH1750_I2C_ADDRESS 0x23
+#define BH1750_READ_TIMEOUT 200
 #define RS485_BAUD_RATE 9600
 #define RS485_READ_TIMEOUT 1000
 // Experimental X8 RS485 pinout; verify against the exact board revision.

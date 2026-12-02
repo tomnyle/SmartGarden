@@ -13,6 +13,7 @@ uint8_t fakeLatchLevel = 0;
 FakeSerial Serial;
 FakeWiFi WiFi;
 FakeESP ESP;
+TwoWire Wire;
 
 #include "../../src/smartgarden.cpp"
 
@@ -45,7 +46,7 @@ int main()
     assert(mqttClient.failedPublishes == 0);
     const char *sensorIds[] = {
         "soil_moisture", "soil_temp", "ph", "ec", "nitrogen", "phosphorus", "potassium",
-        "wifi_rssi", "uptime", "free_heap", "air_temp", "air_humidity"
+        "wifi_rssi", "uptime", "free_heap", "air_temp", "air_humidity", "light_lux"
     };
     for (const char *id : sensorIds)
     {
@@ -154,6 +155,15 @@ int main()
     fakeMillis += SENSOR_READ_INTERVAL;
     scanAirSensor();
     assert(airValid && mqttClient.messages[AIR_STATUS_TOPIC] == "online");
+    fakeMillis += SENSOR_READ_INTERVAL;
+    scanLightSensor();
+    assert(lightRequestPending);
+    fakeMillis += 180;
+    scanLightSensor();
+    assert(lightValid);
+    assert(fabs(lightLux - 1000.0f) < 0.01f);
+    assert(mqttClient.messages["smartgarden/sensors/light_lux/state"] == "1000.0");
+    assert(mqttClient.messages[LIGHT_STATUS_TOPIC] == "online");
     assert(!decodeSoilResponse(invalid, 19, 1, reading));
     const uint16_t crc = modbusCrc(invalid, 19);
     invalid[19] = static_cast<uint8_t>(crc);
