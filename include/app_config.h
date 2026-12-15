@@ -82,7 +82,7 @@
 #define LIGHT_I2C_SCL_PIN 22
 #define BH1750_I2C_ADDRESS 0x23
 #define BH1750_READ_TIMEOUT 200
-#define RS485_BAUD_RATE 9600
+#define RS485_BAUD_RATE 4800
 #define RS485_READ_TIMEOUT 1000
 // Experimental X8 RS485 pinout; verify against the exact board revision.
 #define SOIL_RS485_RX_PIN 18

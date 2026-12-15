@@ -54,7 +54,7 @@ bool soilRequestPending = false;
 unsigned long soilRequestTime = 0;
 unsigned long lastSoilRequest = 0;
 unsigned long lastSoilSuccess = 0;
-uint8_t soilFrame[21] = {};
+uint8_t soilFrame[19] = {};
 unsigned soilFrameLength = 0;
 
 uint8_t stableInputMask = 0;
@@ -666,7 +666,7 @@ void scanSoilSensor()
     {
         soilSerial.read();
     }
-    uint8_t request[] = {SOIL_MODBUS_SLAVE_ID, 3, 0, 0, 0, 8, 0, 0};
+    uint8_t request[] = {SOIL_MODBUS_SLAVE_ID, 3, 0, 0, 0, 7, 0, 0};
     const uint16_t crc = modbusCrc(request, 6);
     request[6] = static_cast<uint8_t>(crc);
     request[7] = static_cast<uint8_t>(crc >> 8);
@@ -755,7 +755,7 @@ void setup()
     pinMode(SOIL_RS485_DE_PIN, OUTPUT);
     digitalWrite(SOIL_RS485_DE_PIN, LOW);
     soilSerial.begin(RS485_BAUD_RATE, SERIAL_8N1, SOIL_RS485_RX_PIN, SOIL_RS485_TX_PIN);
-    Serial.println("[RS485] Experimental X8 pinout and legacy sensor register map");
+    Serial.println("[RS485] Experimental X8 pinout; ZTS-3002 soil register map");
 
     mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
     mqttClient.setCallback(mqttCallback);

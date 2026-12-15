@@ -17,9 +17,7 @@ uint16_t modbusCrc(const uint8_t *data, unsigned length)
 bool decodeSoilResponse(const uint8_t *frame, unsigned length,
                         uint8_t slave, SoilReading &reading)
 {
-    // The legacy request reads eight registers. Only the first seven
-    // have named fields in the old sensor manager.
-    if (length != 21 || frame[0] != slave || frame[1] != 3 || frame[2] != 16)
+    if (length != 19 || frame[0] != slave || frame[1] != 3 || frame[2] != 14)
     {
         return false;
     }
@@ -30,8 +28,8 @@ bool decodeSoilResponse(const uint8_t *frame, unsigned length,
         return false;
     }
 
-    uint16_t registers[8];
-    for (unsigned i = 0; i < 8; ++i)
+    uint16_t registers[7];
+    for (unsigned i = 0; i < 7; ++i)
     {
         registers[i] = static_cast<uint16_t>(frame[3 + i * 2] << 8 |
                                               frame[4 + i * 2]);
@@ -39,8 +37,8 @@ bool decodeSoilResponse(const uint8_t *frame, unsigned length,
     SoilReading candidate = {
         registers[0] / 10.0f,
         static_cast<int16_t>(registers[1]) / 10.0f,
-        registers[2] / 10.0f,
-        registers[3],
+        registers[3] / 10.0f,
+        registers[2],
         registers[4],
         registers[5],
         registers[6]

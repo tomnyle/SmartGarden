@@ -26,16 +26,16 @@ static void command(const char *topic, const char *payload)
 
 static void respond(uint16_t moisture)
 {
-    uint8_t frame[21] = {1, 3, 16};
-    const uint16_t data[8] = {moisture, 200, 68, 1200, 45, 35, 50, 0};
-    for (unsigned i = 0; i < 8; ++i)
+    uint8_t frame[19] = {1, 3, 14};
+    const uint16_t data[7] = {moisture, 200, 1200, 68, 45, 35, 50};
+    for (unsigned i = 0; i < 7; ++i)
     {
         frame[3 + i * 2] = static_cast<uint8_t>(data[i] >> 8);
         frame[4 + i * 2] = static_cast<uint8_t>(data[i]);
     }
-    const uint16_t crc = modbusCrc(frame, 19);
-    frame[19] = static_cast<uint8_t>(crc);
-    frame[20] = static_cast<uint8_t>(crc >> 8);
+    const uint16_t crc = modbusCrc(frame, 17);
+    frame[17] = static_cast<uint8_t>(crc);
+    frame[18] = static_cast<uint8_t>(crc >> 8);
     for (uint8_t value : frame) soilSerial.incoming.push_back(value);
 }
 
@@ -64,6 +64,7 @@ int main()
     fakeMillis += SENSOR_READ_INTERVAL;
     scanSoilSensor();
     assert(soilSerial.request.size() == 8);
+    assert(soilSerial.request[4] == 0 && soilSerial.request[5] == 7);
     assert(modbusCrc(soilSerial.request.data(), 6) ==
            (soilSerial.request[6] | soilSerial.request[7] << 8));
     respond(490);
@@ -137,7 +138,7 @@ int main()
     }
 
     SoilReading reading = {};
-    uint8_t invalid[21] = {1, 3, 16};
+    uint8_t invalid[19] = {1, 3, 14};
     assert(!decodeSoilResponse(invalid, sizeof(invalid), 1, reading));
     scanAirSensor();
     assert(airValid);
@@ -164,19 +165,26 @@ int main()
     assert(fabs(lightLux - 1000.0f) < 0.01f);
     assert(mqttClient.messages["smartgarden/sensors/light_lux/state"] == "1000.0");
     assert(mqttClient.messages[LIGHT_STATUS_TOPIC] == "online");
-    assert(!decodeSoilResponse(invalid, 19, 1, reading));
-    const uint16_t crc = modbusCrc(invalid, 19);
-    invalid[19] = static_cast<uint8_t>(crc);
-    invalid[20] = static_cast<uint8_t>(crc >> 8);
+    assert(!decodeSoilResponse(invalid, 18, 1, reading));
+    const uint16_t crc = modbusCrc(invalid, 17);
+    invalid[17] = static_cast<uint8_t>(crc);
+    invalid[18] = static_cast<uint8_t>(crc >> 8);
     assert(decodeSoilResponse(invalid, sizeof(invalid), 1, reading));
     assert(!decodeSoilResponse(invalid, sizeof(invalid), 2, reading));
     invalid[4] = 1;
     assert(!decodeSoilResponse(invalid, sizeof(invalid), 1, reading));
     invalid[3] = 4;
     invalid[4] = 0;
-    const uint16_t outOfRangeCrc = modbusCrc(invalid, 19);
-    invalid[19] = static_cast<uint8_t>(outOfRangeCrc);
-    invalid[20] = static_cast<uint8_t>(outOfRangeCrc >> 8);
+    const uint16_t outOfRangeCrc = modbusCrc(invalid, 17);
+    invalid[17] = static_cast<uint8_t>(outOfRangeCrc);
+    invalid[18] = static_cast<uint8_t>(outOfRangeCrc >> 8);
+    assert(!decodeSoilResponse(invalid, sizeof(invalid), 1, reading));
+    invalid[3] = 0;
+    invalid[4] = 0;
+    invalid[10] = 141;
+    const uint16_t phCrc = modbusCrc(invalid, 17);
+    invalid[17] = static_cast<uint8_t>(phCrc);
+    invalid[18] = static_cast<uint8_t>(phCrc >> 8);
     assert(!decodeSoilResponse(invalid, sizeof(invalid), 1, reading));
     fakeMillis += DIAGNOSTIC_INTERVAL_MS;
     loop();

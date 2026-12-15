@@ -1,6 +1,6 @@
 # SmartGarden – ESP32 Relay X8 Modbus
 
-**Experimental firmware; not production-ready.** It controls the eight relays, monitors eight opto-isolated inputs and attempts to read an RS485 soil sensor. The board's RS485 pins and the sensor's register map have not been verified on the actual hardware. Do not connect a real pump until wiring, readings and safety behavior have been checked with a low-voltage test load.
+**Experimental firmware; not production-ready.** It controls the eight relays, monitors eight opto-isolated inputs and attempts to read an RS485 soil sensor. The board's RS485 pins and sensor readings have not been verified on the actual hardware. Do not connect a real pump until wiring, readings and safety behavior have been checked with a low-voltage test load.
 
 ## Board I/O
 
@@ -22,7 +22,7 @@ The board is powered from its marked 9–24 V DC input. Check the board/sensor s
 
 The code assumes GPIO 18 = RX, 19 = TX, 32 = DE/RE for the X8 board. **This mapping is unverified**; confirm it against the exact board schematic before powering a sensor. The old project used conflicting pins and baud rates.
 
-The test configuration in `include/app_config.h` uses Modbus RTU slave 1, 9600 baud, 8N1, function 03, starting register 0, eight registers. It interprets the first seven as moisture / 10, signed temperature / 10, pH / 10, EC, nitrogen, phosphorus and potassium. This order and scaling come from the old code, not a sensor datasheet. Timeout, invalid frame, CRC mismatch or out-of-range moisture/pH marks the sensor offline; no simulated values are published.
+The test configuration in `include/app_config.h` uses Modbus RTU slave 1, 4800 baud, 8N1, function 03, starting register 0, seven registers. It interprets them as moisture / 10, signed temperature / 10, EC, pH / 10, nitrogen, phosphorus and potassium, following the [ZTS-3002-TR series manual](https://robu-prod-media.s3.ap-south-1.amazonaws.com/uploads/2025/04/R224073R224074-ZTS-3002-TR-N01.pdf). Confirm the exact model and its configured baud rate and address. The manual describes N/P/K as derived or entered reference values, not verified direct laboratory measurements. Timeout, invalid frame, CRC mismatch or out-of-range moisture/pH marks the sensor offline; no simulated values are published.
 
 Wire RS485 A to sensor A and B to sensor B. Power the sensor according to its own voltage and wiring documentation, not from A/B. Confirm polarity and signal reference against the sensor and board specifications.
 
