@@ -5,11 +5,15 @@
 #include <DHT.h>
 #include <Wire.h>
 #include <math.h>
+#include <Preferences.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app_config.h"
 #include "board_io.h"
+#include "crop_profiles.h"
+#include "garden_profile.h"
 #include "pins.h"
 #include "relay_manager.h"
 #include "soil_modbus.h"
@@ -24,6 +28,8 @@ constexpr char LIGHT_STATUS_TOPIC[] = "smartgarden/sensors/light/status";
 constexpr char MODE_STATE_TOPIC[] = "smartgarden/mode/state";
 constexpr char MODE_COMMAND_TOPIC[] = "smartgarden/mode/set";
 constexpr char PUMP_ALARM_TOPIC[] = "smartgarden/pump/alarm";
+constexpr char LIGHT_TARGET_STATE_TOPIC[] = "smartgarden/light/target/state";
+constexpr char LIGHT_TARGET_COMMAND_TOPIC[] = "smartgarden/light/target/set";
 constexpr unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
 constexpr unsigned long INPUT_SCAN_INTERVAL_MS = 10;
 constexpr unsigned long INPUT_DEBOUNCE_MS = 40;
@@ -32,8 +38,16 @@ constexpr unsigned long DIAGNOSTIC_INTERVAL_MS = 30000;
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
 RelayManager relayManager;
+Preferences cropPreferences;
 HardwareSerial soilSerial(2);
 DHT airDht(AIR_DHT_PIN, DHT22);
+const float DEFAULT_CROP_LIGHT_TARGETS[TOTAL_CROPS] = {
+    8000, 25000, 22000, 15000, 16000, 14000, 18000,
+    14000, 25000, 12000, 18000, 12000, 16000
+};
+float cropLightTargets[TOTAL_CROPS] = {};
+uint8_t selectedCropId = CROP_GINSENG;
+bool cropPreferencesReady = false;
 bool airValid = false;
 float airTemperature = 0;
 float airHumidity = 0;
@@ -41,6 +55,9 @@ unsigned long lastAirRead = 0;
 bool lightValid = false;
 float lightLux = 0;
 unsigned long lastLightRead = 0;
+unsigned long lastLightSuccess = 0;
+unsigned long lastLightSwitch = 0;
+bool lightHasSwitched = false;
 bool lightRequestPending = false;
 unsigned long lightRequestTime = 0;
 
@@ -66,11 +83,14 @@ unsigned long lastMqttAttempt = 0;
 unsigned long lastDiagnosticPublish = 0;
 
 void publishControlState();
+void publishCropState();
 void publishSoilReading();
 void publishDiagnostics();
 void publishAirReading();
 void publishLightReading();
 void setPump(bool on);
+void setGrowLight(bool on);
+void updateGrowLightControl();
 void soilFailure(const char *reason);
 
 void makeRelayTopic(char *topic, size_t topicSize, uint8_t relay, const char *suffix)
@@ -108,6 +128,16 @@ void publishInputState(uint8_t input)
     publishRetained(topic, active ? "ON" : "OFF");
 }
 
+void publishCropState()
+{
+    const CropProfile *profile = CropProfileStore::getCropById(selectedCropId);
+    if (!profile) return;
+    publishRetained(MQTT_TOPIC_CROP_STATE, profile->name);
+    char value[24];
+    snprintf(value, sizeof(value), "%.0f", cropLightTargets[selectedCropId - 1]);
+    publishRetained(LIGHT_TARGET_STATE_TOPIC, value);
+}
+
 void publishAllStates()
 {
     for (uint8_t relay = 0; relay < NUM_RELAYS; ++relay)
@@ -119,6 +149,7 @@ void publishAllStates()
         publishInputState(input);
     }
     publishControlState();
+    publishCropState();
     if (soilValid)
     {
         publishSoilReading();
@@ -178,6 +209,7 @@ void scanLightSensor()
         if (lightValid)
         {
             lightLux = lux;
+            lastLightSuccess = now;
         }
         else
         {
@@ -256,7 +288,7 @@ void publishDiscovery()
     }
 
     char configTopic[128];
-    char payload[512];
+    char payload[768];
     const char *device =
         "\"device\":{\"identifiers\":[\"" MQTT_DEVICE_ID
         "\"],\"manufacturer\":\"DIY\",\"model\":\"ESP32 Relay X8 Modbus\","
@@ -306,6 +338,48 @@ void publishDiscovery()
              "\"availability_topic\":\"%s\"}",
              MODE_STATE_TOPIC, MODE_COMMAND_TOPIC, device, MQTT_AVAILABILITY_TOPIC);
     publishRetained(HA_DISCOVERY_PREFIX "/select/smartgarden_control_mode/config", payload);
+
+    uint8_t cropCount = 0;
+    const CropProfile *crops = CropProfileStore::getAllCrops(cropCount);
+    size_t used = 0;
+    int written = snprintf(payload, sizeof(payload),
+                           "{\"name\":\"Crop Profile\",\"unique_id\":\"smartgarden_crop\","
+                           "\"state_topic\":\"%s\",\"command_topic\":\"%s\","
+                           "\"availability_topic\":\"%s\",\"options\":[",
+                           MQTT_TOPIC_CROP_STATE, MQTT_TOPIC_CROP_SELECT, MQTT_AVAILABILITY_TOPIC);
+    if (written > 0 && static_cast<size_t>(written) < sizeof(payload))
+    {
+        used = static_cast<size_t>(written);
+        for (uint8_t i = 0; i < cropCount; ++i)
+        {
+            written = snprintf(payload + used, sizeof(payload) - used, "%s\"%s\"",
+                               i ? "," : "", crops[i].name);
+            if (written < 0 || static_cast<size_t>(written) >= sizeof(payload) - used)
+            {
+                used = sizeof(payload);
+                break;
+            }
+            used += static_cast<size_t>(written);
+        }
+        if (used < sizeof(payload))
+        {
+            written = snprintf(payload + used, sizeof(payload) - used, "],%s}", device);
+            if (written >= 0 && static_cast<size_t>(written) < sizeof(payload) - used)
+                publishRetained(HA_DISCOVERY_PREFIX "/select/smartgarden_crop/config", payload);
+            else
+                Serial.println("[MQTT] Crop discovery exceeds buffer");
+        }
+        else Serial.println("[MQTT] Crop options exceed buffer");
+    }
+    else Serial.println("[MQTT] Crop discovery exceeds buffer");
+
+    snprintf(payload, sizeof(payload),
+             "{\"name\":\"Grow light target\",\"unique_id\":\"smartgarden_light_target\","
+             "\"state_topic\":\"%s\",\"command_topic\":\"%s\","
+             "\"min\":500,\"max\":50000,\"step\":100,\"unit_of_measurement\":\"lx\","
+             "\"availability_topic\":\"%s\",%s}",
+             LIGHT_TARGET_STATE_TOPIC, LIGHT_TARGET_COMMAND_TOPIC, MQTT_AVAILABILITY_TOPIC, device);
+    publishRetained(HA_DISCOVERY_PREFIX "/number/smartgarden_light_target/config", payload);
 
     snprintf(payload, sizeof(payload),
              "{\"name\":\"Pump timeout\",\"unique_id\":\"smartgarden_pump_timeout\","
@@ -413,15 +487,54 @@ void publishDiscovery()
 
 void mqttCallback(char *topic, byte *payload, unsigned int length)
 {
-    char command[16];
+    char command[64];
     if (length == 0 || length >= sizeof(command))
     {
-        Serial.println("[MQTT] Ignored invalid relay command length");
+        Serial.println("[MQTT] Ignored invalid command length");
         return;
     }
 
     memcpy(command, payload, length);
     command[length] = '\0';
+
+    if (strcmp(topic, MQTT_TOPIC_CROP_SELECT) == 0)
+    {
+        const CropProfile *profile = CropProfileStore::getCropByName(command);
+        if (profile)
+        {
+            if (selectedCropId != profile->id && controlMode == ControlMode::Auto)
+            {
+                setPump(false);
+                setGrowLight(false);
+            }
+            selectedCropId = profile->id;
+            if (!cropPreferencesReady || cropPreferences.putUChar("crop", selectedCropId) != sizeof(uint8_t))
+                Serial.println("[Crop] Could not persist selected crop");
+        }
+        publishCropState();
+        return;
+    }
+
+    if (strcmp(topic, LIGHT_TARGET_COMMAND_TOPIC) == 0)
+    {
+        char *end = nullptr;
+        const float target = strtof(command, &end);
+        if (end == command || *end != '\0' || !isfinite(target) ||
+            target < GROW_LIGHT_MIN_LUX || target > GROW_LIGHT_MAX_LUX)
+        {
+            Serial.println("[Light] Invalid target lux");
+        }
+        else
+        {
+            cropLightTargets[selectedCropId - 1] = target;
+            char key[12];
+            snprintf(key, sizeof(key), "lux%u", static_cast<unsigned>(selectedCropId));
+            if (!cropPreferencesReady || cropPreferences.putFloat(key, target) != sizeof(float))
+                Serial.println("[Light] Could not persist target lux");
+        }
+        publishCropState();
+        return;
+    }
 
     if (strcmp(topic, MODE_COMMAND_TOPIC) == 0)
     {
@@ -430,6 +543,7 @@ void mqttCallback(char *topic, byte *payload, unsigned int length)
             if (controlMode == ControlMode::Auto)
             {
                 setPump(false);
+                setGrowLight(false);
             }
             controlMode = ControlMode::Manual;
         }
@@ -438,6 +552,7 @@ void mqttCallback(char *topic, byte *payload, unsigned int length)
             if (controlMode != ControlMode::Auto)
             {
                 setPump(false);
+                setGrowLight(false);
             }
             controlMode = ControlMode::Auto;
         }
@@ -459,10 +574,24 @@ void mqttCallback(char *topic, byte *payload, unsigned int length)
     }
 
     const uint8_t relay = static_cast<uint8_t>(relayNumber - 1);
+    if (relay == GROW_LIGHT_RELAY_INDEX && controlMode == ControlMode::Auto)
+    {
+        if (strcmp(command, "OFF") == 0 || strcmp(command, "0") == 0)
+        {
+            setPump(false);
+            setGrowLight(false);
+            controlMode = ControlMode::Manual;
+            publishControlState();
+        }
+        else Serial.println("[Control] Grow light commands are rejected in AUTO; send OFF to stop");
+        publishRelayState(relay);
+        return;
+    }
     if (relay == IRRIGATION_RELAY_INDEX)
     {
         if (strcmp(command, "OFF") == 0 || strcmp(command, "0") == 0)
         {
+            if (controlMode == ControlMode::Auto) setGrowLight(false);
             controlMode = ControlMode::Manual;
             setPump(false);
             pumpTimeout = false;
@@ -549,6 +678,10 @@ void connectMqtt()
     {
         Serial.printf("[MQTT] Subscribe failed: %s\n", MODE_COMMAND_TOPIC);
     }
+    if (!mqttClient.subscribe(MQTT_TOPIC_CROP_SELECT))
+        Serial.printf("[MQTT] Subscribe failed: %s\n", MQTT_TOPIC_CROP_SELECT);
+    if (!mqttClient.subscribe(LIGHT_TARGET_COMMAND_TOPIC))
+        Serial.printf("[MQTT] Subscribe failed: %s\n", LIGHT_TARGET_COMMAND_TOPIC);
 
     publishDiscovery();
     publishAllStates();
@@ -569,12 +702,22 @@ void setPump(bool on)
     publishRelayState(IRRIGATION_RELAY_INDEX);
 }
 
+void setGrowLight(bool on)
+{
+    if (relayManager.getRelayState(GROW_LIGHT_RELAY_INDEX) == on) return;
+    relayManager.setRelay(GROW_LIGHT_RELAY_INDEX, on);
+    lastLightSwitch = millis();
+    lightHasSwitched = true;
+    publishRelayState(GROW_LIGHT_RELAY_INDEX);
+}
+
 void checkPumpTimeout()
 {
     if (relayManager.getRelayState(IRRIGATION_RELAY_INDEX) &&
         millis() - pumpStartedAt >= SOIL_PUMP_MAX_ON_MS)
     {
         setPump(false);
+        setGrowLight(false);
         controlMode = ControlMode::Manual;
         pumpTimeout = true;
         Serial.println("[Control] Pump timeout; send relay 6 OFF to clear alarm");
@@ -614,6 +757,7 @@ void soilFailure(const char *reason)
     if (controlMode == ControlMode::Auto)
     {
         setPump(false);
+        setGrowLight(false);
         controlMode = ControlMode::Manual;
     }
     publishControlState();
@@ -686,14 +830,37 @@ void updateAutoControl()
     {
         return;
     }
-    if (soil.moisture < SOIL_MOISTURE_ON_PERCENT)
+    const CropProfile *profile = CropProfileStore::getCropById(selectedCropId);
+    if (!profile)
+    {
+        setPump(false);
+        return;
+    }
+    if (soil.moisture < profile->soilHumidity.min)
     {
         setPump(true);
     }
-    else if (soil.moisture >= SOIL_MOISTURE_OFF_PERCENT)
+    else if (soil.moisture >= profile->soilHumidity.max)
     {
         setPump(false);
     }
+}
+
+void updateGrowLightControl()
+{
+    if (controlMode != ControlMode::Auto) return;
+    struct tm now = {};
+    if (!lightValid || millis() - lastLightSuccess > SENSOR_READ_INTERVAL + 2000UL ||
+        !getLocalTime(&now, 1) || now.tm_hour < GROW_LIGHT_START_HOUR ||
+        now.tm_hour >= GROW_LIGHT_END_HOUR)
+    {
+        setGrowLight(false);
+        return;
+    }
+    const float target = cropLightTargets[selectedCropId - 1];
+    if (lightHasSwitched && millis() - lastLightSwitch < GROW_LIGHT_MIN_SWITCH_INTERVAL_MS) return;
+    if (lightLux < target) setGrowLight(true);
+    else if (lightLux >= fminf(target * GROW_LIGHT_OFF_HYSTERESIS, 54000.0f)) setGrowLight(false);
 }
 
 void scanInputs()
@@ -742,6 +909,29 @@ void setup()
     Serial.println("\n[SmartGarden] ESP32 Relay X8 startup");
 
     relayManager.begin();
+    CropProfileStore::initialize();
+    cropPreferencesReady = cropPreferences.begin("crop-control", false);
+    if (!cropPreferencesReady) Serial.println("[Crop] Preferences unavailable; settings will not persist");
+    selectedCropId = cropPreferencesReady ? cropPreferences.getUChar("crop", CROP_GINSENG) : CROP_GINSENG;
+    if (selectedCropId < 1 || selectedCropId > TOTAL_CROPS)
+    {
+        Serial.println("[Crop] Invalid saved crop; using default");
+        selectedCropId = CROP_GINSENG;
+    }
+    for (uint8_t i = 0; i < TOTAL_CROPS; ++i)
+    {
+        char key[12];
+        snprintf(key, sizeof(key), "lux%u", static_cast<unsigned>(i) + 1U);
+        float target = cropPreferencesReady ? cropPreferences.getFloat(key, DEFAULT_CROP_LIGHT_TARGETS[i])
+                                            : DEFAULT_CROP_LIGHT_TARGETS[i];
+        if (!isfinite(target) || target < GROW_LIGHT_MIN_LUX || target > GROW_LIGHT_MAX_LUX)
+        {
+            Serial.printf("[Light] Invalid saved target for crop %u; using default\n", static_cast<unsigned>(i) + 1U);
+            target = DEFAULT_CROP_LIGHT_TARGETS[i];
+        }
+        cropLightTargets[i] = target;
+    }
+    configTime(7 * 3600, 0, "pool.ntp.org");
     airDht.begin();
     Wire.begin(LIGHT_I2C_SDA_PIN, LIGHT_I2C_SCL_PIN);
     stableInputMask = boardReadInputMask();
@@ -780,6 +970,7 @@ void loop()
     scanInputs();
     scanAirSensor();
     scanLightSensor();
+    updateGrowLightControl();
 
     const unsigned long now = millis();
     if (WiFi.status() != WL_CONNECTED &&

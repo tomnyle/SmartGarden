@@ -38,10 +38,18 @@ Connect BH1750 SDA to GPIO21 and SCL to GPIO22. Supply the sensor at 3.3 V and c
 
 The sensor is read every five seconds in continuous high-resolution mode. Valid illuminance is published in lux and an availability entity tracks I2C read failures independently of the soil and DHT22 sensors.
 
+### Crop selection and grow light
+
+Select one of the 13 legacy crop profiles using **Crop Profile** in Home Assistant. The existing profile's soil humidity minimum and maximum determine when AUTO turns the pump on and off. These legacy percentages have not been calibrated for the installed sensor, soil or crop; verify them before use. Default after a fresh install is Sâm (50% / 70%). Selection and per-crop light targets are saved in ESP32 nonvolatile storage; a storage error is reported to Serial and settings may not survive restart.
+
+Relay 8 is the grow light. In AUTO, a valid BH1750 reading below the selected crop's **Grow light target** turns it on between 06:00 and 20:00 Vietnam time (UTC+7). At 110% of the target (capped at 54,000 lux), it turns off. Threshold-driven switching is limited to once per 60 seconds; invalid or stale readings, unavailable NTP time and the end of the schedule turn it off immediately. Time is synchronized using `pool.ntp.org`; after startup the light remains off until the clock is set. MANUAL leaves relay 8 under user control. In AUTO, relay 8 OFF stops the pump and light and switches to MANUAL; other manual relay 8 commands are rejected.
+
+The original crop profiles contain no light values. The supplied 8,000–25,000 lux targets are **unverified experimental starting values**, not agricultural recommendations. Set **Grow light target** for the selected crop in Home Assistant (500–50,000 lux), based on the lamp, sensor placement, plant and growth stage. Lux is not a direct measure of photosynthetically useful light and varies with the lamp spectrum; use a PAR/PPFD meter and appropriate horticultural guidance where accuracy matters. Light from the lamp reaching the sensor can cause repeated cycling; check the installation and adjust the target and sensor position. Use a properly rated relay/load, independent timer and electrical protection; test with a low-voltage load first.
+
 ### Irrigation test
 
 - On startup, all relays are commanded OFF and the mode is `MANUAL`.
-- Select `AUTO` only after a valid soil reading. Relay 6 turns ON below 50% and OFF at or above 70%, retaining its state between thresholds.
+- Select `AUTO` only after a valid soil reading. Relay 6 turns ON below the selected crop's soil humidity minimum and OFF at or above its maximum, retaining its state between thresholds.
 - If the sensor fails in AUTO, relay 6 turns OFF and the mode switches to MANUAL. Re-enable AUTO explicitly after the sensor recovers.
 - Relay 6 can be operated manually even when the sensor is offline. In AUTO, a relay 6 `OFF` command stops the pump and switches to MANUAL; other manual relay 6 commands are rejected.
 - Relay 6 is switched off after 60 seconds continuously ON in either mode, with a latched pump timeout alarm. Send relay 6 `OFF` in MANUAL to clear it before starting again.
@@ -70,6 +78,8 @@ The serial monitor uses 115200 baud. MQTT username and password may be left empt
 | `smartgarden/relay/1/set` … `smartgarden/relay/8/set` | Broker → board | `ON`, `OFF`, `TOGGLE`, `1`, or `0` |
 | `smartgarden/input/1/state` … `smartgarden/input/8/state` | Board → broker | Retained `ON` / `OFF` |
 | `smartgarden/mode/set`, `smartgarden/mode/state` | Both | `MANUAL` / `AUTO` |
+| `homeassistant/select/smartgarden_crop/command`, `homeassistant/select/smartgarden_crop/state` | Both | Selected legacy crop name |
+| `smartgarden/light/target/set`, `smartgarden/light/target/state` | Both | Target lux for the selected crop, 500–50,000 |
 | `smartgarden/pump/alarm` | Board → broker | Retained `ON` on timeout, otherwise `OFF` |
 | `smartgarden/sensors/status` | Board → broker | Retained `online` / `offline` |
 | `smartgarden/sensors/air/status` | Board → broker | DHT22 availability, independent of RS485 |
@@ -110,13 +120,13 @@ src/
 platformio.ini       ESP32 Arduino build configuration
 ```
 
-Only the four firmware source files listed in `platformio.ini` are built. DHT22 on GPIO5 is read by the main firmware; older crop profiles, sensor manager, climate and zone modules are not integrated.
+Only the firmware source files listed in `platformio.ini` are built. The existing crop profile data is used for irrigation; the older sensor manager, climate and zone modules are not integrated.
 
 Run the host-side simulator (not a substitute for an ESP32 build or physical testing):
 
 ```sh
 g++ -std=c++11 -Wall -Wextra -Werror -Itest/host -Iinclude \
   test/host/test_firmware.cpp src/soil_modbus.cpp src/board_io.cpp \
-  src/relay_manager.cpp -o /tmp/smartgarden-host-tests
+  src/relay_manager.cpp src/garden_profile.cpp -o /tmp/smartgarden-host-tests
 /tmp/smartgarden-host-tests
 ```

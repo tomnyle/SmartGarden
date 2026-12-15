@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <time.h>
 #include "Wire.h"
 
 using byte = uint8_t;
@@ -14,6 +15,8 @@ using byte = uint8_t;
 #define SERIAL_8N1 0
 
 extern unsigned long fakeMillis;
+extern int fakeLocalHour;
+extern bool fakeLocalTimeAvailable;
 extern uint8_t fakeInputBits;
 extern uint8_t fakeRelayBits;
 extern unsigned fakeInputBitIndex;
@@ -37,6 +40,14 @@ extern FakeESP ESP;
 inline unsigned long millis() { return fakeMillis; }
 inline void delay(unsigned long ms) { fakeMillis += ms; }
 inline void delayMicroseconds(unsigned int) {}
+inline void configTime(long, int, const char *) {}
+inline bool getLocalTime(struct tm *timeInfo, uint32_t)
+{
+    if (!fakeLocalTimeAvailable) return false;
+    *timeInfo = {};
+    timeInfo->tm_hour = fakeLocalHour;
+    return true;
+}
 inline void pinMode(uint8_t, uint8_t) {}
 inline void digitalWrite(uint8_t pin, uint8_t value)
 {

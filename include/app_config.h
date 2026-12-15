@@ -40,7 +40,7 @@
 #define MQTT_PASSWORD ""
 #endif
 #define MQTT_RECONNECT_INTERVAL 5000
-#define MQTT_BUFFER_SIZE 512
+#define MQTT_BUFFER_SIZE 1024
 
 // ==================== MQTT TOPICS (Home Assistant Format) ====================
 // Sensor Topics - State
@@ -73,6 +73,7 @@
 // Status & Crop Select
 #define MQTT_TOPIC_STATUS HA_DISCOVERY_PREFIX "/switch/smartgarden_status/state"
 #define MQTT_TOPIC_CROP_SELECT HA_DISCOVERY_PREFIX "/select/smartgarden_crop/command"
+#define MQTT_TOPIC_CROP_STATE HA_DISCOVERY_PREFIX "/select/smartgarden_crop/state"
 
 // ==================== SENSOR CONFIGURATION ====================
 #define SENSOR_READ_INTERVAL 5000
@@ -92,6 +93,13 @@
 #define SOIL_MOISTURE_ON_PERCENT 50.0f
 #define SOIL_MOISTURE_OFF_PERCENT 70.0f
 #define SOIL_PUMP_MAX_ON_MS 60000UL
+#define GROW_LIGHT_RELAY_INDEX 7
+#define GROW_LIGHT_START_HOUR 6
+#define GROW_LIGHT_END_HOUR 20
+#define GROW_LIGHT_MIN_LUX 500.0f
+#define GROW_LIGHT_MAX_LUX 50000.0f
+#define GROW_LIGHT_OFF_HYSTERESIS 1.10f
+#define GROW_LIGHT_MIN_SWITCH_INTERVAL_MS 60000UL
 
 // ==================== CLIMATE CONTROL ====================
 #define CLIMATE_CONTROL_INTERVAL 10000
