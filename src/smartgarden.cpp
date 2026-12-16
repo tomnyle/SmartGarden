@@ -3,15 +3,19 @@
 #include <PubSubClient.h>
 #include <DHT.h>
 #include <ModbusMaster.h>
+#include <Wire.h>
+#include "pins.h"
 
 // ================= GLOBAL INSTANCES =================
 WiFiClient espClient;
 PubSubClient client(espClient);
 
 // DHT22
-#define DHTPIN 15
-#define DHTTYPE DHT22
-DHT dht(DHTPIN, DHTTYPE);
+DHT dht(DHT_PIN, DHT_TYPE);
+
+// BH1750 light sensor
+#define BH1750_ADDRESS 0x23
+#define BH1750_CONTINUOUS_HIGH_RES_MODE 0x10
 
 // RS485
 #define RXD2 16
@@ -27,14 +31,14 @@ const char* relayNames[RELAY_COUNT] = {"Fan", "Heater", "Cooler", "Humidifier", 
 bool relayState[RELAY_COUNT] = {false};
 
 // WiFi config
-const char* ssid = "Le Danh";
-const char* password = "123456789";
+const char* ssid = "YOUR_WIFI_SSID";
+const char* password = "YOUR_WIFI_PASSWORD";
 
 // MQTT config
-const char* mqtt_server = "192.168.100.168";
+const char* mqtt_server = "YOUR_MQTT_BROKER_IP";
 const int mqtt_port = 1883;
-const char* mqtt_user = "homer";
-const char* mqtt_password = "Danh@@@1992";
+const char* mqtt_user = "YOUR_MQTT_USERNAME";
+const char* mqtt_password = "YOUR_MQTT_PASSWORD";
 
 const char* deviceId = "smartgarden";
 const char* discoveryPrefix = "homeassistant";
@@ -52,6 +56,23 @@ void postTransmission() {
 static void publishDiscoveryMessage(const char* topic, const char* payload) {
     client.publish(topic, payload, true);
     delay(50);
+}
+
+static bool readLightLux(float& lux) {
+    Wire.beginTransmission(BH1750_ADDRESS);
+    Wire.write(BH1750_CONTINUOUS_HIGH_RES_MODE);
+    if (Wire.endTransmission() != 0) {
+        return false;
+    }
+
+    delay(180);
+    if (Wire.requestFrom(BH1750_ADDRESS, 2) != 2) {
+        return false;
+    }
+
+    uint16_t raw = (static_cast<uint16_t>(Wire.read()) << 8) | Wire.read();
+    lux = raw / 1.2f;
+    return true;
 }
 
 // ================= RELAY CONTROL =================
@@ -102,6 +123,11 @@ void publishDiscoveryMessages() {
         "{\"name\":\"Air Humidity\",\"unique_id\":\"smartgarden_air_humidity\",\"state_topic\":\"smartgarden/sensors/air_humidity\",\"device_class\":\"humidity\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"%%\",\"device\":%s}",
         deviceInfo);
     publishDiscoveryMessage("homeassistant/sensor/smartgarden_air_humidity/config", buffer);
+
+    snprintf(buffer, sizeof(buffer),
+        "{\"name\":\"Light Illuminance\",\"unique_id\":\"smartgarden_illuminance\",\"state_topic\":\"smartgarden/sensors/illuminance\",\"device_class\":\"illuminance\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"lx\",\"device\":%s}",
+        deviceInfo);
+    publishDiscoveryMessage("homeassistant/sensor/smartgarden_illuminance/config", buffer);
 
     snprintf(buffer, sizeof(buffer),
         "{\"name\":\"Soil Moisture\",\"unique_id\":\"smartgarden_soil_moisture\",\"state_topic\":\"smartgarden/sensors/soil_moisture\",\"device_class\":\"moisture\",\"state_class\":\"measurement\",\"unit_of_measurement\":\"%%\",\"device\":%s}",
@@ -197,6 +223,18 @@ void setup() {
     dht.begin();
     Serial.println("[Setup] DHT22 initialized");
 
+    Serial.println("[Setup] Initializing BH1750...");
+    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+    Wire.beginTransmission(BH1750_ADDRESS);
+    Wire.write(0x01); // Power on
+    bool bh1750Ready = Wire.endTransmission() == 0;
+    if (bh1750Ready) {
+        Wire.beginTransmission(BH1750_ADDRESS);
+        Wire.write(BH1750_CONTINUOUS_HIGH_RES_MODE);
+        bh1750Ready = Wire.endTransmission() == 0;
+    }
+    Serial.println(bh1750Ready ? "[Setup] BH1750 initialized" : "[Setup] BH1750 not detected");
+
     Serial.println("[Setup] Initializing RS485...");
     pinMode(MAX485_RE_DE, OUTPUT);
     digitalWrite(MAX485_RE_DE, LOW);
@@ -253,6 +291,8 @@ void loop() {
 
         float airTemp = dht.readTemperature();
         float airHum = dht.readHumidity();
+        float illuminance = 0.0f;
+        bool lightReadOk = readLightLux(illuminance);
 
         if (isnan(airTemp)) {
             airTemp = 0;
@@ -274,6 +314,11 @@ void loop() {
         if (client.connected()) {
             client.publish("smartgarden/sensors/air_temp", String(airTemp, 1).c_str(), true);
             client.publish("smartgarden/sensors/air_humidity", String(airHum, 1).c_str(), true);
+            if (lightReadOk) {
+                client.publish("smartgarden/sensors/illuminance", String(illuminance, 1).c_str(), true);
+            } else {
+                Serial.println("[Sensor] BH1750 read failed!");
+            }
             client.publish("smartgarden/sensors/soil_moisture", String(moisture, 1).c_str(), true);
             client.publish("smartgarden/sensors/soil_temp", String(soilTemp, 1).c_str(), true);
             client.publish("smartgarden/sensors/ph", String(ph, 1).c_str(), true);
@@ -286,6 +331,9 @@ void loop() {
         Serial.println("\n========== SENSOR DATA ==========");
         Serial.printf("Air Temp     : %.1f C\n", airTemp);
         Serial.printf("Air Humidity : %.1f %%\n", airHum);
+        if (lightReadOk) {
+            Serial.printf("Illuminance  : %.1f lx\n", illuminance);
+        }
         Serial.printf("Soil Moisture: %.1f %% (waiting for sensor)\n", moisture);
         Serial.printf("Soil Temp    : %.1f C (waiting for sensor)\n", soilTemp);
         Serial.printf("pH           : %.1f (waiting for sensor)\n", ph);

@@ -2,8 +2,12 @@
 #define PINS_H
 
 // DHT22 Sensor Pin
-#define DHT_PIN 4
+#define DHT_PIN 23
 #define DHT_TYPE DHT22
+
+// BH1750 I2C pins
+#define I2C_SDA_PIN 21
+#define I2C_SCL_PIN 22
 
 // RS485 Communication Pins (Serial2)
 #define RS485_RX 16

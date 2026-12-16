@@ -82,6 +82,7 @@ smartgarden/crop/config            → Cấu hình loại cây hiện tại (JSO
 # Dữ liệu Cảm Biến
 smartgarden/sensors/air_temp       → Nhiệt độ không khí (°C)
 smartgarden/sensors/air_humidity   → Độ ẩm không khí (%)
+smartgarden/sensors/illuminance    → Độ rọi ánh sáng (lx, BH1750)
 smartgarden/sensors/soil_moisture  → Độ ẩm đất (%)
 smartgarden/sensors/soil_temp      → Nhiệt độ đất (°C)
 smartgarden/sensors/ph             → Giá trị pH
@@ -102,15 +103,7 @@ smartgarden/alerts                 → Các cảnh báo thời gian thực
 ## 🔧 Cấu Hình
 
 ### WiFi & MQTT
-Chỉnh sửa trong `include/config.h`:
-```cpp
-#define SMARTGARDEN_WIFI_SSID "YOUR_WIFI_SSID"
-#define SMARTGARDEN_WIFI_PASSWORD "YOUR_PASSWORD"
-#define SMARTGARDEN_MQTT_HOST "192.168.1.100"
-#define SMARTGARDEN_MQTT_PORT 1883
-#define SMARTGARDEN_MQTT_USERNAME "username"
-#define SMARTGARDEN_MQTT_PASSWORD "password"
-```
+Trước khi build và nạp firmware, điền thông tin WiFi và MQTT vào các hằng `ssid`, `password`, `mqtt_server`, `mqtt_user` và `mqtt_password` trong `src/smartgarden.cpp`.
 
 ### Chọn Loại Cây
 ```
@@ -171,7 +164,9 @@ mosquitto_sub -h 192.168.1.100 -t "smartgarden/crop/config"
 ## 🔌 Kế Nối Phần Cứng
 
 ### Cảm Biến
-- DHT22: Pin 15
+- DHT22: DATA → GPIO23, VCC → 3V3, GND → GND.
+- BH1750: SDA → GPIO21, SCL → GPIO22, VCC → 3V3, GND → GND (địa chỉ I²C mặc định 0x23).
+- GPIO5 vẫn điều khiển relay hiện có; không nối cảm biến vào chân này.
 - RS485 (Modbus): RX=16, TX=17, DE/RE=4
 
 ### Relay
