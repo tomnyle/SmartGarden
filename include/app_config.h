@@ -40,7 +40,7 @@
 #define MQTT_PASSWORD ""
 #endif
 #define MQTT_RECONNECT_INTERVAL 5000
-#define MQTT_BUFFER_SIZE 512
+#define MQTT_BUFFER_SIZE 768
 
 // ==================== MQTT TOPICS (Home Assistant Format) ====================
 // Sensor Topics - State
