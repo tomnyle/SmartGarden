@@ -4,12 +4,14 @@
 #include <HardwareSerial.h>
 #include <DHT.h>
 #include <Wire.h>
+#include <Preferences.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "app_config.h"
 #include "board_io.h"
+#include "garden_profile.h"
 #include "pins.h"
 #include "relay_manager.h"
 #include "soil_modbus.h"
@@ -23,6 +25,9 @@ constexpr char AIR_STATUS_TOPIC[] = "smartgarden/sensors/air/status";
 constexpr char LIGHT_STATUS_TOPIC[] = "smartgarden/sensors/light/status";
 constexpr char MODE_STATE_TOPIC[] = "smartgarden/mode/state";
 constexpr char MODE_COMMAND_TOPIC[] = "smartgarden/mode/set";
+constexpr char CROP_STATE_TOPIC[] = "smartgarden/crop/state";
+constexpr char CROP_COMMAND_TOPIC[] = "smartgarden/crop/set";
+constexpr char CROP_STATUS_TOPIC[] = "smartgarden/crop/status";
 constexpr char PUMP_ALARM_TOPIC[] = "smartgarden/pump/alarm";
 constexpr unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
 constexpr unsigned long INPUT_SCAN_INTERVAL_MS = 10;
@@ -34,6 +39,9 @@ PubSubClient mqttClient(wifiClient);
 RelayManager relayManager;
 HardwareSerial soilSerial(2);
 DHT airDht(AIR_DHT_PIN, DHT22);
+Preferences cropPreferences;
+const CropProfile *selectedCrop = nullptr;
+bool cropStorageAvailable = false;
 bool airValid = false;
 float airTemperature = 0;
 float airHumidity = 0;
@@ -119,6 +127,11 @@ void publishAllStates()
         publishInputState(input);
     }
     publishControlState();
+    if (selectedCrop)
+    {
+        publishRetained(CROP_STATE_TOPIC, selectedCrop->name);
+    }
+    publishRetained(CROP_STATUS_TOPIC, cropStorageAvailable ? "online" : "offline");
     if (soilValid)
     {
         publishSoilReading();
@@ -163,6 +176,7 @@ void scanLightSensor()
         }
         if (Wire.requestFrom(BH1750_I2C_ADDRESS, 2U) != 2)
         {
+            Serial.println("[BH1750] Read failed; light sensor unavailable");
             lightValid = false;
             lightRequestPending = false;
             publishLightReading();
@@ -196,6 +210,7 @@ void scanLightSensor()
     Wire.write(0x10);
     if (Wire.endTransmission() != 0)
     {
+        Serial.println("[BH1750] Sensor not responding; light sensor unavailable");
         lightValid = false;
         publishLightReading();
         return;
@@ -256,7 +271,7 @@ void publishDiscovery()
     }
 
     char configTopic[128];
-    char payload[512];
+    char payload[640];
     const char *device =
         "\"device\":{\"identifiers\":[\"" MQTT_DEVICE_ID
         "\"],\"manufacturer\":\"DIY\",\"model\":\"ESP32 Relay X8 Modbus\","
@@ -306,6 +321,46 @@ void publishDiscovery()
              "\"availability_topic\":\"%s\"}",
              MODE_STATE_TOPIC, MODE_COMMAND_TOPIC, device, MQTT_AVAILABILITY_TOPIC);
     publishRetained(HA_DISCOVERY_PREFIX "/select/smartgarden_control_mode/config", payload);
+
+    uint8_t cropCount = 0;
+    const CropProfile *crops = CropProfileStore::getAllCrops(cropCount);
+    char options[256] = {};
+    size_t used = 0;
+    bool optionsValid = true;
+    for (uint8_t i = 0; i < cropCount; ++i)
+    {
+        const int written = snprintf(options + used, sizeof(options) - used,
+                                     "%s\"%s\"", i ? "," : "", crops[i].name);
+        if (written < 0 || static_cast<size_t>(written) >= sizeof(options) - used)
+        {
+            optionsValid = false;
+            break;
+        }
+        used += static_cast<size_t>(written);
+    }
+    if (optionsValid)
+    {
+        const int written = snprintf(payload, sizeof(payload),
+                 "{\"name\":\"Crop Profile\",\"unique_id\":\"smartgarden_crop\","
+                 "\"state_topic\":\"%s\",\"command_topic\":\"%s\","
+                 "\"options\":[%s],\"icon\":\"mdi:leaf\",%s,"
+                 "\"availability\":[{\"topic\":\"%s\"},{\"topic\":\"%s\"}],"
+                 "\"availability_mode\":\"all\"}",
+                 CROP_STATE_TOPIC, CROP_COMMAND_TOPIC, options, device,
+                 MQTT_AVAILABILITY_TOPIC, CROP_STATUS_TOPIC);
+        if (written >= 0 && static_cast<size_t>(written) < sizeof(payload))
+        {
+            publishRetained(HA_DISCOVERY_PREFIX "/select/smartgarden_crop/config", payload);
+        }
+        else
+        {
+            Serial.println("[Crop] Discovery payload too large");
+        }
+    }
+    else
+    {
+        Serial.println("[Crop] Discovery options too large");
+    }
 
     snprintf(payload, sizeof(payload),
              "{\"name\":\"Pump timeout\",\"unique_id\":\"smartgarden_pump_timeout\","
@@ -413,15 +468,36 @@ void publishDiscovery()
 
 void mqttCallback(char *topic, byte *payload, unsigned int length)
 {
-    char command[16];
-    if (length == 0 || length >= sizeof(command))
+    char command[32];
+    if (length == 0 || length >= sizeof(command) || memchr(payload, '\0', length))
     {
-        Serial.println("[MQTT] Ignored invalid relay command length");
+        Serial.println("[MQTT] Ignored invalid command length");
         return;
     }
 
     memcpy(command, payload, length);
     command[length] = '\0';
+
+    if (strcmp(topic, CROP_COMMAND_TOPIC) == 0)
+    {
+        const CropProfile *crop = CropProfileStore::getCropByName(command);
+        if (crop && selectedCrop && crop->id != selectedCrop->id)
+        {
+            if (cropStorageAvailable && cropPreferences.putUChar("crop_id", crop->id) == 1)
+            {
+                selectedCrop = crop;
+            }
+            else
+            {
+                Serial.println("[Crop] Failed to save selection");
+            }
+        }
+        if (selectedCrop)
+        {
+            publishRetained(CROP_STATE_TOPIC, selectedCrop->name);
+        }
+        return;
+    }
 
     if (strcmp(topic, MODE_COMMAND_TOPIC) == 0)
     {
@@ -548,6 +624,10 @@ void connectMqtt()
     if (!mqttClient.subscribe(MODE_COMMAND_TOPIC))
     {
         Serial.printf("[MQTT] Subscribe failed: %s\n", MODE_COMMAND_TOPIC);
+    }
+    if (!mqttClient.subscribe(CROP_COMMAND_TOPIC))
+    {
+        Serial.printf("[MQTT] Subscribe failed: %s\n", CROP_COMMAND_TOPIC);
     }
 
     publishDiscovery();
@@ -740,6 +820,19 @@ void setup()
     Serial.begin(115200);
     delay(200);
     Serial.println("\n[SmartGarden] ESP32 Relay X8 startup");
+
+    cropStorageAvailable = cropPreferences.begin("smartgarden", false);
+    if (!cropStorageAvailable)
+    {
+        Serial.println("[Crop] Failed to open storage; selection cannot be saved");
+    }
+    const uint8_t cropId = cropStorageAvailable ? cropPreferences.getUChar("crop_id", 1) : 1;
+    selectedCrop = CropProfileStore::getCropById(cropId);
+    if (!selectedCrop)
+    {
+        Serial.println("[Crop] Invalid saved selection; using first profile");
+        selectedCrop = CropProfileStore::getCropById(1);
+    }
 
     relayManager.begin();
     airDht.begin();

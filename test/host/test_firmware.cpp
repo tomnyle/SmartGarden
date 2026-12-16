@@ -44,6 +44,41 @@ int main()
     setup();
     publishDiscovery();
     assert(mqttClient.failedPublishes == 0);
+    const std::string cropConfig = mqttClient.messages["homeassistant/select/smartgarden_crop/config"];
+    uint8_t cropCount = 0;
+    const CropProfile *crops = CropProfileStore::getAllCrops(cropCount);
+    assert(cropCount == 13);
+    for (uint8_t i = 0; i < cropCount; ++i)
+    {
+        assert(cropConfig.find(std::string("\"") + crops[i].name + "\"") != std::string::npos);
+        assert(strlen(crops[i].name) < 32);
+    }
+    assert(cropConfig.find(CROP_STATUS_TOPIC) != std::string::npos);
+    publishAllStates();
+    assert(mqttClient.messages[CROP_STATUS_TOPIC] == "online");
+    assert(mqttClient.messages[CROP_STATE_TOPIC] == crops[0].name);
+    const uint8_t beforeCropRelay = fakeRelayBits;
+    command(CROP_COMMAND_TOPIC, crops[1].name);
+    assert(mqttClient.messages[CROP_STATE_TOPIC] == crops[1].name);
+    assert(cropPreferences.value == crops[1].id);
+    assert(fakeRelayBits == beforeCropRelay);
+    command(CROP_COMMAND_TOPIC, "invalid");
+    assert(selectedCrop->id == crops[1].id);
+    cropPreferences.failWrite = true;
+    command(CROP_COMMAND_TOPIC, crops[2].name);
+    assert(selectedCrop->id == crops[1].id);
+    assert(mqttClient.messages[CROP_STATE_TOPIC] == crops[1].name);
+    cropPreferences.failWrite = false;
+    setup();
+    assert(selectedCrop->id == crops[1].id);
+    publishAllStates();
+    assert(mqttClient.messages[CROP_STATE_TOPIC] == crops[1].name);
+    cropPreferences.available = false;
+    setup();
+    publishAllStates();
+    assert(mqttClient.messages[CROP_STATUS_TOPIC] == "offline");
+    cropPreferences.available = true;
+    setup();
     const char *sensorIds[] = {
         "soil_moisture", "soil_temp", "ph", "ec", "nitrogen", "phosphorus", "potassium",
         "wifi_rssi", "uptime", "free_heap", "air_temp", "air_humidity", "light_lux"

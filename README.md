@@ -38,6 +38,10 @@ Connect BH1750 SDA to GPIO21 and SCL to GPIO22. Supply the sensor at 3.3 V and c
 
 The sensor is read every five seconds in continuous high-resolution mode. Valid illuminance is published in lux and an availability entity tracks I2C read failures independently of the soil and DHT22 sensors.
 
+### Crop selection
+
+The Home Assistant **Crop Profile** selector lists the 13 existing crop names. The selection is saved in ESP32 nonvolatile storage and restored after a reboot. It is for display only: selecting a crop does not change sensor thresholds or control any relay. If storage cannot be opened, the selector is unavailable; a failed write leaves the previous selection unchanged and is logged to Serial.
+
 ### Irrigation test
 
 - On startup, all relays are commanded OFF and the mode is `MANUAL`.
@@ -70,6 +74,8 @@ The serial monitor uses 115200 baud. MQTT username and password may be left empt
 | `smartgarden/relay/1/set` … `smartgarden/relay/8/set` | Broker → board | `ON`, `OFF`, `TOGGLE`, `1`, or `0` |
 | `smartgarden/input/1/state` … `smartgarden/input/8/state` | Board → broker | Retained `ON` / `OFF` |
 | `smartgarden/mode/set`, `smartgarden/mode/state` | Both | `MANUAL` / `AUTO` |
+| `smartgarden/crop/set`, `smartgarden/crop/state` | Both | Crop name; state is retained |
+| `smartgarden/crop/status` | Board → broker | Retained `online` if crop storage is available, otherwise `offline` |
 | `smartgarden/pump/alarm` | Board → broker | Retained `ON` on timeout, otherwise `OFF` |
 | `smartgarden/sensors/status` | Board → broker | Retained `online` / `offline` |
 | `smartgarden/sensors/air/status` | Board → broker | DHT22 availability, independent of RS485 |
@@ -110,13 +116,13 @@ src/
 platformio.ini       ESP32 Arduino build configuration
 ```
 
-Only the four firmware source files listed in `platformio.ini` are built. DHT22 on GPIO5 is read by the main firmware; older crop profiles, sensor manager, climate and zone modules are not integrated.
+Only the firmware source files listed in `platformio.ini` are built. DHT22 on GPIO5 and BH1750 on I2C are read by the main firmware; the crop profile names are used for selection only. Older sensor manager, climate and zone modules are not integrated.
 
 Run the host-side simulator (not a substitute for an ESP32 build or physical testing):
 
 ```sh
 g++ -std=c++11 -Wall -Wextra -Werror -Itest/host -Iinclude \
   test/host/test_firmware.cpp src/soil_modbus.cpp src/board_io.cpp \
-  src/relay_manager.cpp -o /tmp/smartgarden-host-tests
+  src/relay_manager.cpp src/garden_profile.cpp -o /tmp/smartgarden-host-tests
 /tmp/smartgarden-host-tests
 ```

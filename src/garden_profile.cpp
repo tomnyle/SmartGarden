@@ -82,10 +82,10 @@ void CropProfileStore::initialize()
         .potassium = {150, 250}
     };
     
-    // 6. Bánh chua (Lettuce)
+    // 6. Xà lách (Lettuce)
     cropProfiles[5] = {
         .id = 6,
-        .name = "Bánh chua",
+        .name = "Xà lách",
         .temperature = {18.0f, 24.0f},
         .airHumidity = {65.0f, 75.0f},
         .soilHumidity = {60.0f, 75.0f},
@@ -96,10 +96,10 @@ void CropProfileStore::initialize()
         .potassium = {100, 180}
     };
     
-    // 7. Thơm (Basil)
+    // 7. Húng quế (Basil)
     cropProfiles[6] = {
         .id = 7,
-        .name = "Thơm",
+        .name = "Húng quế",
         .temperature = {20.0f, 28.0f},
         .airHumidity = {60.0f, 75.0f},
         .soilHumidity = {55.0f, 70.0f},
@@ -110,10 +110,10 @@ void CropProfileStore::initialize()
         .potassium = {100, 180}
     };
     
-    // 8. Xà lách (Spinach)
+    // 8. Cải bó xôi (Spinach)
     cropProfiles[7] = {
         .id = 8,
-        .name = "Xà lách",
+        .name = "Cải bó xôi",
         .temperature = {16.0f, 24.0f},
         .airHumidity = {65.0f, 80.0f},
         .soilHumidity = {60.0f, 75.0f},
@@ -138,10 +138,10 @@ void CropProfileStore::initialize()
         .potassium = {150, 300}
     };
     
-    // 10. Cúc hoa mi (Chamomile)
+    // 10. Cúc La Mã (Chamomile)
     cropProfiles[9] = {
         .id = 10,
-        .name = "Cúc hoa mi",
+        .name = "Cúc La Mã",
         .temperature = {18.0f, 25.0f},
         .airHumidity = {60.0f, 75.0f},
         .soilHumidity = {50.0f, 70.0f},
